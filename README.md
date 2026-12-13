@@ -1,6 +1,6 @@
-# Browsing
+# Browser MCP
 
-`Browsing` is the repository for the supervised browser/web capability consumer in the canonical MCP workspace. The runtime/service compatibility identifier remains `browser-mcp`.
+`browser-mcp` is the canonical repository and checkout identity of the supervised browser/web capability consumer of Console MCP. Its canonical checkout is `MCP_ROOT/browser-mcp`; neither a `browsing` checkout under MCP_ROOT nor an alternate `browsing-mcp` checkout is supported by the new consumer-path contract. A thin Browser Facade is a separate projection, not an additional worker runtime.
 
 
 It provides browser/form domain semantics while Console MCP remains the ChatGPT-facing connector and generic execution/runtime owner.
@@ -77,7 +77,7 @@ It defines Console/Web ownership, risk classes, approvals, binding, replay polic
 Windows:
 
 ```powershell
-cd D:\PhpstormProjects\www\mcp\Browsing
+cd D:\PhpstormProjects\www\mcp\browser-mcp
 npm run typecheck
 npm run test
 ```
