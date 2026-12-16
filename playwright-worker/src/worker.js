@@ -1,4 +1,5 @@
 import { summarizeAttachInventory } from './attach-target-policy.js';
+import { findExactAttachedPage, readExactPageTargetId } from './exact-target-lookup.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 
@@ -761,13 +762,7 @@ async function ensurePage({ exactReattachTargetId } = {}) {
 
   if (guard?.evidence?.targetId) {
     const verifiedTargetId = guard.evidence.targetId;
-    let selected = null;
-    for (const candidate of browser.pages()) {
-      if (!candidate.isClosed() && await getPageTargetId(candidate) === verifiedTargetId) {
-        selected = candidate;
-        break;
-      }
-    }
+    const selected = await findExactAttachedPage(browser.pages(), verifiedTargetId, page);
     if (!selected) {
       // Only explicit bind may recover an exact target already admitted by the
       // native guard. Other operations must stop, never reattach and replay.
@@ -1298,17 +1293,19 @@ async function listBrowserTargets() {
 }
 
 async function bindBrowserTarget({ targetId, index, url, urlContains } = {}) {
-  await ensurePage({ exactReattachTargetId: targetId });
+  const admitted = await ensurePage({ exactReattachTargetId: targetId });
   const pages = browser ? browser.pages() : [];
   let selected = null;
 
   if (targetId) {
-    for (const candidate of pages) {
-      if (candidate.isClosed()) continue;
-      if (await getPageTargetId(candidate) === String(targetId)) {
-        selected = candidate;
-        break;
-      }
+    // ensurePage already performed exact lookup under the guard. Reuse the
+    // admitted page only after fresh identity verification, not another full scan.
+    if (visibleRequest.getStore()?.evidence?.targetId === targetId) {
+      if (admitted && (admitted.isClosed() || await readExactPageTargetId(admitted) !== String(targetId)))
+        throw revisionError('WEB_TARGET_STALE', 'Admitted target identity changed before binding.');
+      selected = admitted;
+    } else {
+      selected = await findExactAttachedPage(pages, String(targetId), page);
     }
   } else if (Number.isInteger(index)) {
     selected = pages[index] ?? null;
@@ -1321,11 +1318,11 @@ async function bindBrowserTarget({ targetId, index, url, urlContains } = {}) {
   if (!selected && targetId && getPolicy().externalVisibleChrome) {
     // Attach-only recovery: do not launch or navigate a browser.
     const recovered = await connectExternalVisibleChrome(getPolicy(), getManagedUserDataDir(getPolicy()));
-    for (const candidate of recovered.context.pages()) {
-      if (!candidate.isClosed() && await getPageTargetId(candidate) === String(targetId)) {
-        selected = candidate;
-        break;
-      }
+    try {
+      selected = await findExactAttachedPage(recovered.context.pages(), String(targetId));
+    } catch (error) {
+      await recovered.connectedBrowser.close().catch(() => {});
+      throw error;
     }
     if (selected) {
       connectedBrowser = recovered.connectedBrowser;
@@ -1344,13 +1341,17 @@ async function bindBrowserTarget({ targetId, index, url, urlContains } = {}) {
     });
   }
 
-  const selectedId = await getPageTargetId(selected);
+  const selectedId = targetId ? await readExactPageTargetId(selected) : await getPageTargetId(selected);
   if (targetId && (selected.isClosed() || selectedId !== String(targetId))) {
     throw revisionError('WEB_TARGET_STALE', 'Exact target identity changed before binding.', { targetId: String(targetId) });
   }
   page = selected;
-  await page.bringToFront().catch(() => {});
-  const boundId = await getPageTargetId(page);
+  // Native interactive admission has already proved the active visible target.
+  // Avoid redundant focus mutation; the independent post-gate remains mandatory.
+  const guard = visibleRequest.getStore();
+  if (!(targetId && guard?.evidence?.targetId === targetId && guard.visibility_verified === true &&
+        guard.user_interaction_ready === true)) await page.bringToFront().catch(() => {});
+  const boundId = targetId ? await readExactPageTargetId(page) : await getPageTargetId(page);
   if (targetId && (page.isClosed() || boundId !== String(targetId))) {
     page = undefined;
     throw revisionError('WEB_TARGET_STALE', 'Exact target identity changed during binding.', { targetId: String(targetId) });
@@ -2165,7 +2166,8 @@ app.use(async (req, res, next) => {
       try {
         let after;
         try {
-          const activeTargetId = !preserveActiveTarget && page && !page.isClosed() ? await getPageTargetId(page) : null;
+          const activeTargetId = !preserveActiveTarget && page && !page.isClosed()
+            ? req.path === '/browser-bind' ? await readExactPageTargetId(page) : await getPageTargetId(page) : null;
           const afterId = readPostconditionTargetId(preserveActiveTarget, before.evidence.targetId, activeTargetId);
           after = grants
             ? await grantsPolicy.inspectGrantsTarget({ targetId: afterId, expected: before.evidence })
