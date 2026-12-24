@@ -21,7 +21,7 @@ assert.ok(ensure.includes('guard?.evidence?.targetId'), 'Capture must select nat
 assert.ok(ensure.includes('if (!guard.preserveActiveTarget) page = selected'), 'Explicit read must not alter shared active page');
 assert.ok(ensure.includes('if (guard?.ok && !policy.externalVisibleChrome)'), 'Verified target must not launch independent browser');
 const route=worker.slice(worker.indexOf("app.post(['/page-capture'"),worker.indexOf("app.post('/wait-for-ready'"));
-assert.ok(route.includes('if (!visibleRequest.getStore()?.preserveActiveTarget) await target.bringToFront()'), 'Explicit read cannot steal visible focus');
+assert.ok(route.includes('const guard = visibleRequest.getStore()') && route.includes('if (!guard?.preserveActiveTarget) await target.bringToFront()'), 'Explicit read cannot steal visible focus');
 assert.ok(worker.includes('readPostconditionTargetId(preserveActiveTarget'), 'Postcondition must check requested target, not shared active pointer');
 assert.ok(worker.includes('if (after.ok && !preserveActiveTarget) boundVisibleRuntime = after.evidence'), 'Read must not rewrite shared session identity');
 assert.ok(worker.includes('boundVisibleRuntime && targetId && !preserveActiveTarget'), 'Exact read must not inherit a different consumer target lease');

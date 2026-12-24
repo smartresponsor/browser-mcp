@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { findExactAttachedPage, readExactPageTargetId } from "../playwright-worker/src/exact-target-lookup.js";
 
 const definitions = fs.readFileSync(new URL("../mcp-server/src/web-domain-tool-definitions.cjs", import.meta.url), "utf8");
 const worker = fs.readFileSync(new URL("../playwright-worker/src/worker.js", import.meta.url), "utf8");
@@ -17,7 +18,9 @@ for (const token of [
   "activeTargetId,",
   "async function bindBrowserTarget({ targetId, index, url, urlContains } = {})",
   "if (targetId) {",
-  "await getPageTargetId(candidate) === String(targetId)",
+  "await findExactAttachedPage(pages, String(targetId), page)",
+  "await readExactPageTargetId(selected)",
+  "await readExactPageTargetId(page)",
   "revisionError('WEB_TARGET_STALE'",
   "status: 'WEB_TARGET_BOUND'",
   "targetId: boundId,",
@@ -36,7 +39,7 @@ assert.ok(bindFunction.includes("await recovered.connectedBrowser.close().catch(
 assert.equal(bindFunction.includes("launchPersistentContext"), false);
 const targetId = "A".repeat(32);
 const events = [];
-const mockPage = id => ({ id, isClosed: () => false, url: () => "https://example.test/", title: async () => "Test", bringToFront: async () => events.push("foreground") });
+const mockPage = id => ({ id, isClosed: () => false, url: () => "https://example.test/", title: async () => "Test", context: () => ({ newCDPSession: async p => ({ send: async () => ({targetInfo: {targetId: p.id}}), detach: async () => {} }) }), bringToFront: async () => events.push("foreground") });
 const recoveredPage = mockPage(targetId);
 const oldConnection = { close: async () => events.push("old-closed") };
 const recoveredConnection = { close: async () => events.push("recovered-closed") };
@@ -44,6 +47,8 @@ const sandbox = {
   browser: { pages: () => [mockPage("B".repeat(32))] },
   connectedBrowser: oldConnection, page: null,
   ensurePage: async () => {},
+  visibleRequest: { getStore: () => null },
+  findExactAttachedPage, readExactPageTargetId,
   getPolicy: () => ({ externalVisibleChrome: true }),
   getManagedUserDataDir: () => "unused",
   connectExternalVisibleChrome: async () => ({ connectedBrowser: recoveredConnection, context: { pages: () => [recoveredPage] } }),
@@ -77,6 +82,7 @@ const guard={ok:true,evidence:{targetId}};
 const integrated={
   browser:original,connectedBrowser:oldLive,page:stale,
   visibleRequest:{getStore:()=>guard},
+  findExactAttachedPage, readExactPageTargetId,
   getPolicy:()=>({externalVisibleChrome:true}),
   assertSessionWindow:async()=>{},
   getPageTargetId:async p=>p.id,
