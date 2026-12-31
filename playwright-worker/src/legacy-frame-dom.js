@@ -81,3 +81,17 @@ export async function uniqueNestedNavigation(target,text,guard,classifyFinal) {
   await guard(frame);
   return item;
 }
+
+// An explicitly requested exact-target screenshot, directly in MCP's result.
+// Never reads arbitrary local paths, never returns an unbounded image.
+export async function boundedInlineScreenshot(target,expectedTargetId,getIdentity) {
+  if(!/^[a-f0-9]{32}$/i.test(expectedTargetId||'')||await getIdentity(target)!==expectedTargetId)return null;
+  for(const quality of [60,35,20]){
+    if(target.isClosed()||await getIdentity(target)!==expectedTargetId)return null;
+    const raw=await target.screenshot({type:'jpeg',quality,fullPage:false,scale:'css'});
+    if(target.isClosed()||await getIdentity(target)!==expectedTargetId)return null;
+    if(!Buffer.isBuffer(raw)||raw.length<3||raw[0]!==255||raw[1]!==216||raw[2]!==255)throw Error('WEB_SCREENSHOT_FORMAT_INVALID');
+    if(raw.length<=128*1024)return {mimeType:'image/jpeg',dataBase64:raw.toString('base64'),bytes:raw.length};
+  }
+  return null;
+}
