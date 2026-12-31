@@ -49,7 +49,7 @@ import {
   parseList
 } from './browser-policy.js';
 import { settleClickTransition } from './click-transition-settle.js';
-import { collectLegacyFrameDom, uniqueNestedNavigation } from './legacy-frame-dom.js';
+import { collectLegacyFrameDom, uniqueNestedNavigation, boundedInlineScreenshot } from './legacy-frame-dom.js';
 import { createFillRateLimiter } from './fill-rate-limiter.js';
 import { classifyFinalActionCandidate } from './final-action-classifier.js';
 import { isTargetedReadCapture, readPostconditionTargetId } from './targeted-capture-policy.js';
@@ -2313,6 +2313,9 @@ app.post(['/page-capture', '/page-capture-dom', '/page-capture-form'], async (re
       allowCaptchaServiceErrorInspection: captureView === 'dom' && req.body?.screenshot !== true,
       allowConsentInspection: captureView === 'dom' && req.body?.screenshot !== true
     });
+    if(req.body?.screenshot===true&&visibleRequest.getStore()?.ok===true&&req.body?.targetId===artifact.targetId&&/^[a-f0-9]{32}$/i.test(artifact.targetId)){
+      artifact.screenshotInline=await boundedInlineScreenshot(target,artifact.targetId,getPageTargetId);
+    }
     if (captureView === 'dom') {
       const dom = await target.evaluate(collectLegacyFrameDom, {details:true});
       const { fields: _fields, submitCandidates: _submitCandidates, ...pageIdentity } = artifact;
