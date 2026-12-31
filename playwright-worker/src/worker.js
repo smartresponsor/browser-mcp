@@ -49,6 +49,7 @@ import {
   parseList
 } from './browser-policy.js';
 import { settleClickTransition } from './click-transition-settle.js';
+import { collectLegacyFrameDom, uniqueNestedNavigation } from './legacy-frame-dom.js';
 import { createFillRateLimiter } from './fill-rate-limiter.js';
 import { classifyFinalActionCandidate } from './final-action-classifier.js';
 import { isTargetedReadCapture, readPostconditionTargetId } from './targeted-capture-policy.js';
@@ -1194,7 +1195,7 @@ async function capturePageArtifact(target, { screenshot = false, screenshotPrefi
   await ensureNotChallenge(target, { allowLoginInspection, allowCaptchaServiceErrorInspection, allowConsentInspection });
   const fields = await snapshotFields(target);
   const submitCandidates = await snapshotSubmitCandidates(target);
-  const visibleText = await target.evaluate(() => String(document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 16000));
+  const visibleText = (await target.evaluate(collectLegacyFrameDom, {details:false})).text;
   const url = target.url();
   const title = await target.title();
   const textHash = hashChatGptSnapshotText(visibleText);
@@ -2313,38 +2314,9 @@ app.post(['/page-capture', '/page-capture-dom', '/page-capture-form'], async (re
       allowConsentInspection: captureView === 'dom' && req.body?.screenshot !== true
     });
     if (captureView === 'dom') {
-      const dom = await target.evaluate(() => {
-        const text = (value, max = 240) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
-        const links = Array.from(document.querySelectorAll('a[href]')).slice(0, 350)
-          .map(a => ({ text: text(a.innerText || a.textContent), href: String(a.href || '') }))
-          .filter(link => link.href.startsWith('https://') || link.href.startsWith('http://'));
-        const identifiers = Array.from(document.querySelectorAll('[data-id],[data-item-id],[data-auction-id],[data-lot-id]')).slice(0, 250)
-          .map(element => ({
-            tag: element.tagName.toLowerCase(),
-            values: Object.fromEntries(['data-id', 'data-item-id', 'data-auction-id', 'data-lot-id']
-              .filter(name => element.hasAttribute(name))
-              .map(name => [name, text(element.getAttribute(name), 160)]))
-          }));
-        const findControls = Array.from(document.querySelectorAll('input,button,[role=searchbox]')).slice(0, 80)
-          .map(element => ({
-            tag: element.tagName.toLowerCase(),
-            type: element.getAttribute('type'),
-            placeholder: text(element.getAttribute('placeholder')),
-            ariaLabel: text(element.getAttribute('aria-label')),
-            label: text(element.innerText || element.textContent)
-          }));
-        const items = Array.from(document.querySelectorAll('article,[data-testid],li')).slice(0, 160)
-          .map(element => ({
-            tag: element.tagName.toLowerCase(),
-            testId: text(element.getAttribute('data-testid'), 120),
-            text: text(element.innerText || element.textContent, 650),
-            links: Array.from(element.querySelectorAll('a[href]')).slice(0, 5)
-              .map(a => String(a.href || '')).filter(href => /^https?:\/\//.test(href))
-          })).filter(item => item.text);
-        return { links, identifiers, findControls, items };
-      });
+      const dom = await target.evaluate(collectLegacyFrameDom, {details:true});
       const { fields: _fields, submitCandidates: _submitCandidates, ...pageIdentity } = artifact;
-      return res.json({ ...pageIdentity, captureView: 'dom', dom: { text: artifact.visibleText, ...dom } });
+      return res.json({ ...pageIdentity, captureView: 'dom', dom: { ...dom, text: artifact.visibleText } });
     }
     if (captureView === 'form') {
       return res.json({ ...artifact, captureView: 'form' });
@@ -2640,11 +2612,15 @@ app.post('/click', async (req, res) => {
       locator = target.getByText(text, { exact: true });
     }
     const count = await locator.count();
-    if (count <= nth) {
-      throw revisionError('WEB_FIELD_NOT_FOUND', 'Click target was not found at the requested index.', { count, nth, selector: selector || null, text: text || null });
+    let exactClick = count > nth ? locator.nth(nth) : null;
+    if(!exactClick && count===0 && !selector && text && nth===0 && !googleSso){
+      exactClick=await uniqueNestedNavigation(target,text,frame=>ensureNotChallenge(frame),classifyFinalActionCandidate);
     }
-    await locator.nth(nth).evaluate(node => node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }));
-    await locator.nth(nth).click();
+    if(!exactClick){
+      throw revisionError('WEB_FIELD_NOT_FOUND', 'Click target was not found uniquely at the requested index.', { count, nth, selector: selector || null, text: text || null });
+    }
+    await exactClick.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }));
+    await exactClick.click();
     await target.bringToFront().catch(() => {});
     await target.waitForLoadState('domcontentloaded', { timeout: 10000 }).catch(() => {});
     await ensureNotChallenge(target, { allowLoginInspection: googleSso });
