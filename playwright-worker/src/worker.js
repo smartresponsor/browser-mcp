@@ -53,7 +53,7 @@ import {
   parseList
 } from './browser-policy.js';
 import { settleClickTransition } from './click-transition-settle.js';
-import { collectLegacyFrameDom, uniqueNestedNavigation } from './legacy-frame-dom.js';
+import { collectLegacyFrameDom, uniqueNestedNavigation, boundedInlineScreenshot } from './legacy-frame-dom.js';
 import { normalizeSubmitControl, bindSubmitControl, assertSubmitControl } from './submit-control.js';
 import { beginActionEvidence, finishActionEvidence, inspectActionEvidence } from './action-evidence.js';
 import { validateExpectedOutcome, submitReviewBinding, observeExpectedOutcome, assertFreshExpectation, expectedTransition } from './expected-outcome.js';
@@ -2541,6 +2541,9 @@ app.post(['/page-capture', '/page-capture-dom', '/page-capture-form'], guardedPo
       allowCaptchaServiceErrorInspection: captureView === 'dom' && req.body?.screenshot !== true,
       allowConsentInspection: captureView === 'dom' && req.body?.screenshot !== true
     });
+    if(req.body?.screenshot===true&&guard?.ok===true&&req.body?.targetId===artifact.targetId&&/^[a-f0-9]{32}$/i.test(artifact.targetId)){
+      artifact.screenshotInline=await boundedInlineScreenshot(target,artifact.targetId,getPageTargetId);
+    }
     if (captureView === 'dom') {
       const dom = await target.evaluate(collectLegacyFrameDom, {details:true});
       if (exactDomRead && (artifact.targetId !== exactId || target.isClosed() || await getPageTargetId(target) !== exactId))
