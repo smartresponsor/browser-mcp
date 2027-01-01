@@ -54,7 +54,7 @@ import {
 } from './browser-policy.js';
 import { settleClickTransition } from './click-transition-settle.js';
 import { collectLegacyFrameDom, uniqueNestedNavigation, boundedInlineScreenshot } from './legacy-frame-dom.js';
-import { isIdracLaunch, observeIdracKvmLaunch, recentKvmDiagnostic } from './idrac-kvm-observation.js';
+import { isIdracLaunch, observeIdracKvmLaunch, recentKvmDiagnostic, inspectExactKvmViewer } from './idrac-kvm-observation.js';
 import { normalizeSubmitControl, bindSubmitControl, assertSubmitControl } from './submit-control.js';
 import { beginActionEvidence, finishActionEvidence, inspectActionEvidence } from './action-evidence.js';
 import { validateExpectedOutcome, submitReviewBinding, observeExpectedOutcome, assertFreshExpectation, expectedTransition } from './expected-outcome.js';
@@ -1280,7 +1280,7 @@ async function capturePageArtifact(target, { screenshot = false, screenshotPrefi
   return {
     ...artifact,
     reviewHash,
-    kvmDiagnostic: recentKvmDiagnostic(target,targetId,new URL(url).origin),
+    kvmDiagnostic: recentKvmDiagnostic(target,targetId,new URL(url).origin) ?? (screenshot ? await inspectExactKvmViewer(target,{targetId,title,url}) : undefined),
     screenshot: screenshot ? await writeReviewScreenshot(target, screenshotPrefix) : null
   };
 }
