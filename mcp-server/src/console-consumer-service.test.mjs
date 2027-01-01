@@ -60,5 +60,6 @@ try{
  const result=(await client.callTool({name:'read_.browser.domain.status',arguments:{}})).structuredContent;
  assert.equal(result.ok,true,JSON.stringify(result));assert.equal(result.console_pid,child.pid);assert.equal(result.console_tool_count,consoleAtomicReads.length);
  assert.equal(result.console_module_dependency,false);assert.equal(result.mutation_authorized,false);
+ assert.notEqual(result.browser_backend.status,'BROWSER_CONSOLE_TOOL_REFUSED');
  console.log('BROWSER_DOMAIN_REAL_CONSOLE_MCP_CONTRACT_PASS');
 }finally{await client?.close().catch(()=>{});if(server)await new Promise(ok=>server.close(ok));if(child.exitCode===null){child.kill('SIGTERM');await Promise.race([once(child,'exit'),new Promise(r=>setTimeout(r,2000))]);if(child.exitCode===null)child.kill('SIGKILL');}await rm(root,{recursive:true,force:true});}

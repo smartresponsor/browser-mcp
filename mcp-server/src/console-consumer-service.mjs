@@ -57,7 +57,11 @@ export async function loadSite(filename){
  return {...config,ingressToken,consoleToken};
 }
 function decode(result){
- if(result?.isError)return {ok:false,status:'BROWSER_CONSOLE_TOOL_REFUSED'};
+ if(result?.isError){
+  // A provider-declared typed denial is evidence, not a transport failure.
+  const status=result.structuredContent?.status;
+  return {ok:false,status:typeof status==='string'&&/^[A-Z0-9_]{1,120}$/.test(status)?status:'BROWSER_CONSOLE_TOOL_REFUSED'};
+ }
  if(record(result.structuredContent))return result.structuredContent;
  const t=result.content?.filter(c=>c.type==='text');
  if(t?.length===1&&t[0].text.length<=262144){try{const v=JSON.parse(t[0].text);if(record(v))return v;}catch{}}
