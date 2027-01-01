@@ -100,3 +100,9 @@ confirmed, revision-bound fill, preview click or local submit, with node
 identity checks and no automatic retry. The local fixture prohibits network
 connections and external form submission. General browser mutation authority
 remains false. Removing the opt-in restores the six-read-tool contract.
+
+For the separately authorized finite Loop qualification cycle, the operator may
+also install `loopFixtureCredentialFile` in the protected site. This enables
+only the local `/mcp/loop-fixture` route, with independent token and distinct
+MCP identity, restricted to the same configured fixture node. The ordinary
+external ingress and Console atomic tokens are rejected on that route.
