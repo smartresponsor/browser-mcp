@@ -1,0 +1,15 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { inspectWorkerVisibleTarget, shouldCommitWorkerBinding } from '../src/targeted-capture-policy.js';
+const A='A'.repeat(32), B='B'.repeat(32);
+const evidence={host:'win',os:'win32',userId:'sid',guiSessionId:'7',browserPid:44,processStartedAt:'now',profile:'edge',display:'WinSta0/Default',endpoint:'http://127.0.0.1:9223',browserInstance:'/devtools/browser/one',targetId:A,cdpWindowId:1};
+const result=(targetId,patch={})=>({ok:true,evidence:{...evidence,targetId,...patch},states:['CDP_TARGET_BOUND']});
+function fixture(options={}) {let calls=[];const args={route:'/browser-bind',body:{targetId:B},platform:'win32',bound:evidence,targetId:B,port:9223,correlationId:'x',background:false,preserveActiveTarget:false,
+ inspect:async x=>{calls.push(['inspect',x]);return {ok:false,reason:'VISIBLE_TARGET_IDENTITY_CHANGED'}},
+ select:async (...x)=>{calls.push(['select',x]);return result(B,{cdpWindowId:2})},...options};return {args,calls};}
+test('exact Windows rebind freshly proves new tab under same existing runtime',async()=>{const {args,calls}=fixture();const r=await inspectWorkerVisibleTarget(args);assert.equal(r.ok,true);assert.equal(r.evidence.targetId,B);assert.equal(calls[0][0],'select');assert.equal(evidence.targetId,A);});
+test('ordinary clicks, implicit binds, Linux and grants retain previous admission',async()=>{for(const options of [{route:'/click'},{body:{}},{platform:'linux'},{body:{targetId:A}}]){const {args,calls}=fixture(options);assert.equal((await inspectWorkerVisibleTarget(args)).ok,false);assert.equal(calls[0][0],'inspect');assert.equal(calls[0][1].expected,evidence);}
+const {args}=fixture({grantsPolicy:{inspectGrantsTarget:async x=>{assert.equal(x.expected,evidence);return {ok:false}}}});assert.equal((await inspectWorkerVisibleTarget(args)).ok,false);});
+test('reject drift in runtime identity, wrong target and failed fresh proof',async()=>{for(const patch of [{browserPid:99},{browserInstance:'/other'},{userId:'other'},{guiSessionId:'0'},{profile:'other'},{endpoint:'http://127.0.0.1:9224'},{os:'linux'},{targetId:A}]){const {args}=fixture({select:async()=>result(B,patch)});const r=await inspectWorkerVisibleTarget(args);assert.equal(r.ok,false);assert.equal(r.reason,'VISIBLE_TARGET_IDENTITY_CHANGED');}
+const {args}=fixture({select:async()=>({ok:false,reason:'BROWSER_TARGET_STALE'})});assert.equal((await inspectWorkerVisibleTarget(args)).reason,'BROWSER_TARGET_STALE');});
+test('only exact successful bind can replace worker pin',()=>{const before=result(B),after=result(B),body={ok:true,status:'WEB_TARGET_BOUND',bound:{targetId:B}};assert.equal(shouldCommitWorkerBinding('/browser-bind',body,before,after,false),true);assert.equal(shouldCommitWorkerBinding('/browser-bind',{ok:false},before,after,false),false);assert.equal(shouldCommitWorkerBinding('/browser-bind',body,before,result(A),false),false);assert.equal(shouldCommitWorkerBinding('/browser-bind',{...body,bound:{targetId:A}},before,after,false),false);assert.equal(shouldCommitWorkerBinding('/page-capture',{},before,after,true),false);});
