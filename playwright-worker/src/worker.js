@@ -52,7 +52,7 @@ import { settleClickTransition } from './click-transition-settle.js';
 import { collectLegacyFrameDom, uniqueNestedNavigation, boundedInlineScreenshot } from './legacy-frame-dom.js';
 import { createFillRateLimiter } from './fill-rate-limiter.js';
 import { classifyFinalActionCandidate } from './final-action-classifier.js';
-import { isTargetedReadCapture, readPostconditionTargetId } from './targeted-capture-policy.js';
+import { isTargetedReadCapture, readPostconditionTargetId, inspectWorkerVisibleTarget, shouldCommitWorkerBinding } from './targeted-capture-policy.js';
 
 import {
   buildChatGptHomeCleanupPlan,
@@ -2012,11 +2012,11 @@ app.use(async (req, res, next) => {
     if (!targetId && page && !page.isClosed()) targetId = await getPageTargetId(page);
     // An exact read-only observation verifies the requested target independently:
     // the shared bound target may belong to another concurrently managed consumer.
-    const before = grants
-      ? await grantsPolicy.inspectGrantsTarget({ targetId, expected: preserveActiveTarget ? undefined : boundVisibleRuntime })
-      : boundVisibleRuntime && targetId && !preserveActiveTarget
-        ? await inspectVisibleTarget({ port, targetId, correlationId, expected: boundVisibleRuntime, background })
-        : await selectVisibleTarget([port], targetId, correlationId, background);
+    const before = await inspectWorkerVisibleTarget({
+      route:req.path, body:req.body, platform:process.platform, grantsPolicy,
+      bound:boundVisibleRuntime, targetId, port, correlationId, background, preserveActiveTarget,
+      inspect:inspectVisibleTarget, select:selectVisibleTarget
+    });
     if (!before.ok) return res.status(409).json({ ...before, mutation_attempted: false });
     if (req.path === '/browser-bind') req.body.targetId = before.evidence.targetId;
     const send = res.json.bind(res);
@@ -2030,7 +2030,7 @@ app.use(async (req, res, next) => {
             ? await grantsPolicy.inspectGrantsTarget({ targetId: afterId, expected: before.evidence })
             : await inspectVisibleTarget({ port, targetId: afterId, expected: before.evidence, correlationId, background });
         } catch { after = { ...before, ok: false, status: 'WEB_VISIBLE_SESSION_REQUIRED', reason: 'POST_OPERATION_VISIBILITY_UNKNOWN', visibility_verified: false, user_interaction_ready: false }; }
-        if (after.ok && !preserveActiveTarget) boundVisibleRuntime = after.evidence;
+        if (shouldCommitWorkerBinding(req.path, body, before, after, preserveActiveTarget)) boundVisibleRuntime = after.evidence;
         send({ ...body, ...(after.ok ? {} : { ok: false, status: 'WEB_VISIBLE_SESSION_REQUIRED', outcome_unknown: true, automatic_retry_allowed: false }), visible_session: after });
       })().catch(() => send({ ok: false, status: 'WEB_VISIBLE_SESSION_REQUIRED', reason: 'POST_OPERATION_VISIBILITY_UNKNOWN', outcome_unknown: true, automatic_retry_allowed: false })).finally(release);
       return res;
