@@ -53,6 +53,7 @@ import {
   parseList
 } from './browser-policy.js';
 import { settleClickTransition } from './click-transition-settle.js';
+import { collectLegacyFrameDom, uniqueNestedNavigation, boundedInlineScreenshot } from './legacy-frame-dom.js';
 import { normalizeSubmitControl, bindSubmitControl, assertSubmitControl } from './submit-control.js';
 import { beginActionEvidence, finishActionEvidence, inspectActionEvidence } from './action-evidence.js';
 import { validateExpectedOutcome, submitReviewBinding, observeExpectedOutcome, assertFreshExpectation, expectedTransition } from './expected-outcome.js';
@@ -1249,7 +1250,7 @@ async function capturePageArtifact(target, { screenshot = false, screenshotPrefi
   await ensureNotChallenge(target, { allowLoginInspection, allowCaptchaServiceErrorInspection, allowConsentInspection });
   const fields = await snapshotFields(target);
   const submitCandidates = await snapshotSubmitCandidates(target);
-  const visibleText = await target.evaluate(() => String(document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 16000));
+  const visibleText = (await target.evaluate(collectLegacyFrameDom, {details:false})).text;
   const url = target.url();
   const title = await target.title();
   const textHash = hashChatGptSnapshotText(visibleText);
@@ -2540,41 +2541,15 @@ app.post(['/page-capture', '/page-capture-dom', '/page-capture-form'], guardedPo
       allowCaptchaServiceErrorInspection: captureView === 'dom' && req.body?.screenshot !== true,
       allowConsentInspection: captureView === 'dom' && req.body?.screenshot !== true
     });
+    if(req.body?.screenshot===true&&guard?.ok===true&&req.body?.targetId===artifact.targetId&&/^[a-f0-9]{32}$/i.test(artifact.targetId)){
+      artifact.screenshotInline=await boundedInlineScreenshot(target,artifact.targetId,getPageTargetId);
+    }
     if (captureView === 'dom') {
-      const dom = await target.evaluate(() => {
-        const text = (value, max = 240) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
-        const links = Array.from(document.querySelectorAll('a[href]')).slice(0, 350)
-          .map(a => ({ text: text(a.innerText || a.textContent), href: String(a.href || '') }))
-          .filter(link => link.href.startsWith('https://') || link.href.startsWith('http://'));
-        const identifiers = Array.from(document.querySelectorAll('[data-id],[data-item-id],[data-auction-id],[data-lot-id]')).slice(0, 250)
-          .map(element => ({
-            tag: element.tagName.toLowerCase(),
-            values: Object.fromEntries(['data-id', 'data-item-id', 'data-auction-id', 'data-lot-id']
-              .filter(name => element.hasAttribute(name))
-              .map(name => [name, text(element.getAttribute(name), 160)]))
-          }));
-        const findControls = Array.from(document.querySelectorAll('input,button,[role=searchbox]')).slice(0, 80)
-          .map(element => ({
-            tag: element.tagName.toLowerCase(),
-            type: element.getAttribute('type'),
-            placeholder: text(element.getAttribute('placeholder')),
-            ariaLabel: text(element.getAttribute('aria-label')),
-            label: text(element.innerText || element.textContent)
-          }));
-        const items = Array.from(document.querySelectorAll('article,[data-testid],li')).slice(0, 160)
-          .map(element => ({
-            tag: element.tagName.toLowerCase(),
-            testId: text(element.getAttribute('data-testid'), 120),
-            text: text(element.innerText || element.textContent, 650),
-            links: Array.from(element.querySelectorAll('a[href]')).slice(0, 5)
-              .map(a => String(a.href || '')).filter(href => /^https?:\/\//.test(href))
-          })).filter(item => item.text);
-        return { links, identifiers, findControls, items };
-      });
+      const dom = await target.evaluate(collectLegacyFrameDom, {details:true});
       if (exactDomRead && (artifact.targetId !== exactId || target.isClosed() || await getPageTargetId(target) !== exactId))
         throw revisionError('WEB_TARGET_STALE', 'Exact DOM target identity changed during capture.');
       const { fields: _fields, submitCandidates: _submitCandidates, ...pageIdentity } = artifact;
-      return { ...pageIdentity, captureView: 'dom', dom: { text: artifact.visibleText, ...dom } };
+      return { ...pageIdentity, captureView: 'dom', dom: { ...dom, text: artifact.visibleText } };
     }
     if (captureView === 'form') return { ...artifact, captureView: 'form' };
     return artifact;
@@ -2911,11 +2886,14 @@ app.post('/click', guardedPost(async (req, res) => {
       locator = target.getByText(text, { exact: true });
     }
     const count = await locator.count();
-    if (count <= nth) {
-      throw revisionError('WEB_FIELD_NOT_FOUND', 'Click target was not found at the requested index.', { count, nth, selector: selector || null, text: text || null });
+    let control = count > nth ? locator.nth(nth) : null;
+    if(!control && count===0 && !selector && text && nth===0 && !googleSso){
+      control=await uniqueNestedNavigation(target,text,frame=>ensureNotChallenge(frame),classifyFinalActionCandidate);
     }
-    await locator.nth(nth).evaluate(node => node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }));
-    const control = locator.nth(nth);
+    if(!control){
+      throw revisionError('WEB_FIELD_NOT_FOUND', 'Click target was not found uniquely at the requested index.', { count, nth, selector: selector || null, text: text || null });
+    }
+    await control.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }));
     // Retain the exact element handle only for the observation lifetime;
     // a replacement locator must never prove this control's transition.
     const handle = await control.elementHandle();
