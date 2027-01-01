@@ -50,6 +50,7 @@ import {
 } from './browser-policy.js';
 import { settleClickTransition } from './click-transition-settle.js';
 import { collectLegacyFrameDom, uniqueNestedNavigation, boundedInlineScreenshot } from './legacy-frame-dom.js';
+import { isIdracLaunch, observeIdracKvmLaunch, recentKvmDiagnostic } from './idrac-kvm-observation.js';
 import { createFillRateLimiter } from './fill-rate-limiter.js';
 import { classifyFinalActionCandidate } from './final-action-classifier.js';
 import { isTargetedReadCapture, readPostconditionTargetId, inspectWorkerVisibleTarget, shouldCommitWorkerBinding } from './targeted-capture-policy.js';
@@ -1224,6 +1225,7 @@ async function capturePageArtifact(target, { screenshot = false, screenshotPrefi
   return {
     ...artifact,
     reviewHash,
+    kvmDiagnostic: recentKvmDiagnostic(target,targetId,new URL(url).origin),
     screenshot: screenshot ? await writeReviewScreenshot(target, screenshotPrefix) : null
   };
 }
@@ -2623,8 +2625,13 @@ app.post('/click', async (req, res) => {
       throw revisionError('WEB_FIELD_NOT_FOUND', 'Click target was not found uniquely at the requested index.', { count, nth, selector: selector || null, text: text || null });
     }
     await exactClick.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }));
+    const kvmLaunch=isIdracLaunch({text,selector,nth,title:before.title,url:before.url});
+    const kvmObservation=kvmLaunch?await observeIdracKvmLaunch(target,getPageTargetId):null;
+    if(kvmLaunch&&!kvmObservation)throw revisionError('WEB_KVM_OBSERVATION_UNAVAILABLE','Exact KVM opener could not be verified.');
+    try {
+    await kvmObservation?.ready;
     await exactClick.click();
-    await target.bringToFront().catch(() => {});
+    if(!kvmObservation)await target.bringToFront().catch(() => {});
     await target.waitForLoadState('domcontentloaded', { timeout: 10000 }).catch(() => {});
     await ensureNotChallenge(target, { allowLoginInspection: googleSso });
     const initialAfter = await capturePageArtifact(target, { screenshot: false, allowLoginInspection: googleSso });
@@ -2634,10 +2641,13 @@ app.post('/click', async (req, res) => {
       capture: () => capturePageArtifact(target, { screenshot: false, allowLoginInspection: googleSso })
     });
     const { after, transition } = settled;
-    const verified = Object.values(transition).some(Boolean);
+    const ordinaryVerified = Object.values(transition).some(Boolean);
+    const kvmDiagnostic=await kvmObservation?.finish();
+    const verified=kvmObservation?kvmDiagnostic?.videoVerified===true:ordinaryVerified;
     res.json({
       ok: verified,
-      status: verified ? 'WEB_CLICK_TRANSITION_VERIFIED' : 'WEB_CLICK_POSTCONDITION_UNVERIFIED',
+      status: kvmDiagnostic?.status ?? (verified ? 'WEB_CLICK_TRANSITION_VERIFIED' : 'WEB_CLICK_POSTCONDITION_UNVERIFIED'),
+      kvmDiagnostic,
       verified,
       retrySafe: false,
       externalActionMayHaveOccurred: true,
@@ -2666,6 +2676,7 @@ app.post('/click', async (req, res) => {
         ? 'Continue from the returned target/page/form revisions.'
         : 'Inspect the current page before deciding the next action. Do not automatically repeat the click.'
     });
+    } finally { await kvmObservation?.dispose(); }
   } catch (error) {
     sendWebError(res, error, 'WEB_CLICK_FAILED', correlation);
   }
