@@ -21,6 +21,7 @@ const canonical=x=>typeof x==='string'&&path.isAbsolute(x)&&path.resolve(x)===x;
 const validId=x=>typeof x==='string'&&/^[a-zA-Z0-9._:-]{1,120}$/.test(x);
 const targetId=z.string().regex(/^[a-f0-9]{32}$/i);
 const nodeId=z.string().regex(/^[a-zA-Z0-9._-]{1,80}$/).optional();
+const fixtureAtomic='write.web.node.fixture.action';
 const record=x=>x&&typeof x==='object'&&!Array.isArray(x);
 const tokenPattern=/^[a-f0-9]{64}$/;
 function refusal(code){throw Error(code);}
@@ -48,7 +49,8 @@ export async function loadSite(filename){
  const parent=await lstat(path.dirname(filename)),st=await lstat(filename);
  if(parent.uid!==0||!parent.isDirectory()||parent.mode&0o022||st.uid!==0||!st.isFile()||st.nlink!==1||st.mode&0o022||st.size>16384)refusal('BROWSER_SITE_CUSTODY');
  const config=JSON.parse(await readFile(filename,'utf8'));
- if(!exactKeys(config,['profile','siteId','hostname','listenPort','ingressCredentialFile','consoleEndpoint','consoleCredentialFile'])||
+ const keys=['profile','siteId','hostname','listenPort','ingressCredentialFile','consoleEndpoint','consoleCredentialFile'];
+ if(!(exactKeys(config,keys)||(exactKeys(config,[...keys,'fixtureTestNode'])&&validId(config.fixtureTestNode)))||
     config.profile!=='console-consumer' || !validId(config.siteId)||config.hostname!==os.hostname()||
     !Number.isInteger(config.listenPort)||config.listenPort<1024||config.listenPort>65535)refusal('BROWSER_SITE_INVALID');
  validateConsoleEndpoint(config.consoleEndpoint);
@@ -62,6 +64,9 @@ function decode(result){
   // Preserve typed denial identity without treating it as a successful capture.
   const status=result.structuredContent?.status;
   const node=result.structuredContent?.node_id;
+  const d=result.structuredContent;
+  if(d?.fixture_test_only===true&&d.external_effect===false&&d.automatic_retry_allowed===false&&typeof d.mutation_attempted==='boolean')
+    return {ok:false,status:typeof status==='string'&&/^[A-Z0-9_]{1,120}$/.test(status)?status:'BROWSER_FIXTURE_OUTCOME_UNVERIFIED',node_id:node,fixture_test_only:true,external_effect:false,mutation_attempted:d.mutation_attempted,outcome_unknown:d.outcome_unknown===true,automatic_retry_allowed:false};
   return {ok:false,status:typeof status==='string'&&/^[A-Z0-9_]{1,120}$/.test(status)?status:'BROWSER_CONSOLE_TOOL_REFUSED',...(typeof node==='string'&&/^[a-zA-Z0-9._-]{1,80}$/.test(node)?{node_id:node}:{})};
  }
  if(record(result.structuredContent))return result.structuredContent;
@@ -69,7 +74,7 @@ function decode(result){
  if(t?.length===1&&t[0].text.length<=262144){try{const v=JSON.parse(t[0].text);if(record(v))return v;}catch{}}
  return {ok:false,status:'BROWSER_CONSOLE_RESPONSE_INVALID'};
 }
-export async function connectConsole(endpoint,token){
+export async function connectConsole(endpoint,token,fixtureTest=false){
  validateConsoleEndpoint(endpoint);if(!tokenPattern.test(token))refusal('BROWSER_CONSOLE_CREDENTIAL_INVALID');
  const c=new Client({name:'browser-mcp-domain-consumer',version:'1'});
  const transport=new StreamableHTTPClientTransport(new URL(endpoint),{requestInit:{headers:{authorization:'Bearer '+token},redirect:'error'}});
@@ -77,11 +82,12 @@ export async function connectConsole(endpoint,token){
   await c.connect(transport,{timeout:10000});
   if(c.getServerVersion()?.name!=='console-browser-consumer')refusal('BROWSER_CONSOLE_IDENTITY_MISMATCH');
   const catalog=(await c.listTools({}, {timeout:10000})).tools;
-  if(catalog.length!==consoleAtomicReads.length||new Set(catalog.map(t=>t.name)).size!==consoleAtomicReads.length||
-    catalog.some(t=>!consoleAtomicReads.includes(t.name)||t.annotations?.readOnlyHint!==true||/definitions could not be loaded/i.test(t.description||'')))
+  const expected=[...consoleAtomicReads,...(fixtureTest?[fixtureAtomic]:[])];
+  if(catalog.length!==expected.length||new Set(catalog.map(t=>t.name)).size!==expected.length||
+    catalog.some(t=>!expected.includes(t.name)||(t.name===fixtureAtomic?t.annotations?.readOnlyHint!==false:t.annotations?.readOnlyHint!==true)||/definitions could not be loaded/i.test(t.description||'')))
     refusal('BROWSER_CONSOLE_CONTRACT_MISMATCH');
   const invoke=async(name,args)=>{
-   if(!consoleAtomicReads.includes(name))refusal('BROWSER_CONSOLE_ATOMIC_READ_ONLY');
+   if(!expected.includes(name))refusal('BROWSER_CONSOLE_ATOMIC_NOT_ADMITTED');
    return decode(await c.callTool({name,arguments:args},undefined,{timeout:12000}));
   };
   const health=await invoke('read_.system.console.health',{});
@@ -94,7 +100,7 @@ export function createDomainServer(site,connector=connectConsole){
  const mcp=new McpServer({name:'browser-mcp',version:'1.0.0'});
  const use=async(fn)=>{
   let c;
-  try{c=await connector(site.consoleEndpoint,site.consoleToken);return text(await fn(c));}
+  try{c=await connector(site.consoleEndpoint,site.consoleToken,Boolean(site.fixtureTestNode));return text(await fn(c));}
   catch{return text({ok:false,status:'BROWSER_CONSOLE_UNAVAILABLE',mutation_attempted:false});}
   finally{await c?.close().catch(()=>{});}
  };
@@ -102,7 +108,7 @@ export function createDomainServer(site,connector=connectConsole){
   const backend=await c.invoke('read_.web.browser.status',{timeoutMs:2000,...(input.nodeId?{nodeId:input.nodeId}:{})});
   if(input.nodeId&&backend.node_id!==input.nodeId)return {ok:false,status:'BROWSER_NODE_IDENTITY_UNVERIFIED',mutation_authorized:false};
   return {ok:true,status:'BROWSER_DOMAIN_CONSUMER_READY',site_id:site.siteId,hostname:site.hostname,pid:process.pid,
-    console_pid:c.health.pid,console_tool_count:consoleAtomicReads.length,console_module_dependency:false,
+    console_pid:c.health.pid,console_tool_count:consoleAtomicReads.length+(site.fixtureTestNode?1:0),console_module_dependency:false,fixture_test_authorized:site.fixtureTestNode!==undefined&&input.nodeId===site.fixtureTestNode&&backend.ok===true,
     mutation_authorized:false,browser_backend:{ok:backend.ok===true,status:typeof backend.status==='string'?backend.status:'UNKNOWN',...(input.nodeId?{node_id:input.nodeId}:{}),...(Number.isInteger(backend.page_target_count)?{page_target_count:backend.page_target_count}:{}),visibility_verified:backend.visibility_verified===true,user_interaction_ready:backend.user_interaction_ready===true}};
  }));
  mcp.registerTool('read_.browser.domain.inspect',{description:'Inspect one exact target with Console-owned revision-bound DOM and semantic form capture; never changes the target.',inputSchema:z.object({targetId,browserSession:z.enum(['isolated','visible']),nodeId}).strict(),annotations:{readOnlyHint:true}},input=>use(async c=>{
@@ -118,6 +124,20 @@ export function createDomainServer(site,connector=connectConsole){
   if(JSON.stringify(result).length>262144)return {ok:false,status:'BROWSER_CAPTURE_TOO_LARGE',mutation_attempted:false};
   return result;
  }));
+ if(site.fixtureTestNode)mcp.registerTool('write.browser.domain.fixture.step',{description:'Perform an explicitly confirmed local qualification-fixture step on the configured node only; no external submission.',inputSchema:z.object({nodeId:z.string().regex(/^[a-zA-Z0-9._-]{1,80}$/),targetId,expectedPageRevision:z.string().regex(/^[a-f0-9]{64}$/),expectedFormRevision:z.string().regex(/^[a-f0-9]{64}$/),operationId:z.string().uuid(),step:z.enum(['fill','preview','submit']),confirmTestAction:z.literal(true)}).strict(),annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false}},async input=>{
+  if(input.nodeId!==site.fixtureTestNode)return text({ok:false,status:'BROWSER_FIXTURE_NODE_DENIED',mutation_attempted:false,automatic_retry_allowed:false});
+  let c,dispatched=false;
+  try{
+   c=await connector(site.consoleEndpoint,site.consoleToken,true);
+   dispatched=true;
+   const r=await c.invoke(fixtureAtomic,input);
+   if(r.node_id!==site.fixtureTestNode||r.fixture_test_only!==true||r.external_effect!==false||r.automatic_retry_allowed!==false||
+      typeof r.mutation_attempted!=='boolean'||r.ok===true&&(r.step!==input.step||r.targetId!==input.targetId||r.status!=='NODE_FIXTURE_STEP_VERIFIED'||r.mutation_attempted!==true))
+     refusal('BROWSER_FIXTURE_OUTCOME_UNVERIFIED');
+   return text(r);
+  }catch{return text({ok:false,status:dispatched?'BROWSER_FIXTURE_OUTCOME_UNVERIFIED':'BROWSER_CONSOLE_UNAVAILABLE',mutation_attempted:dispatched,outcome_unknown:dispatched,fixture_test_only:true,external_effect:false,automatic_retry_allowed:false});}
+  finally{await c?.close().catch(()=>{});}
+ });
  return mcp;
 }
 export function createHttp(site){

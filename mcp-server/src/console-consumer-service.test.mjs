@@ -30,6 +30,22 @@ async function fixture(drift=false){
  }finally{await c.close();await s.close();}
 }
 await fixture();await fixture(true);
+const fixtureCalls=[];
+const fixtureServer=createDomainServer({...site,fixtureTestNode:'desktop'},async(_endpoint,_token,enabled)=>{
+ assert.equal(enabled,true);return {health:{pid:123},close:async()=>{},invoke:async(name,args)=>{
+ fixtureCalls.push({name,args});return {ok:true,status:'NODE_FIXTURE_STEP_VERIFIED',node_id:'desktop',targetId:args.targetId,step:args.step,mutation_attempted:true,fixture_test_only:true,external_effect:false,automatic_retry_allowed:false};
+ }};
+});
+const [fa,fb]=InMemoryTransport.createLinkedPair(),fc=new Client({name:'fixture-write',version:'1'});
+await fixtureServer.connect(fa);await fc.connect(fb);
+try{
+ const args={nodeId:'other',targetId:target,expectedPageRevision:'a'.repeat(64),expectedFormRevision:'b'.repeat(64),operationId:'00000000-0000-4000-8000-000000000001',step:'fill',confirmTestAction:true};
+ assert.equal((await fc.callTool({name:'write.browser.domain.fixture.step',arguments:args})).structuredContent.status,'BROWSER_FIXTURE_NODE_DENIED');
+ assert.equal(fixtureCalls.length,0);
+ const r=(await fc.callTool({name:'write.browser.domain.fixture.step',arguments:{...args,nodeId:'desktop'}})).structuredContent;
+ assert.equal(r.ok,true);assert.equal(r.fixture_test_only,true);assert.equal(fixtureCalls[0].name,'write.web.node.fixture.action');
+}finally{await fc.close();await fixtureServer.close();}
+
 const consoleSource=process.env.CONSOLE_MCP_TEST_SOURCE;
 if(!consoleSource)throw Error('CONSOLE_MCP_TEST_SOURCE required for real contract qualification');
 const root=await mkdtemp(path.join(os.tmpdir(),'browser-domain-e2e-'));
