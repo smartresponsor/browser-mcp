@@ -5,6 +5,9 @@
 
 It provides browser/form domain semantics while Console MCP remains the ChatGPT-facing connector and generic execution/runtime owner.
 
+## Portable native consumer
+The separate Linux [Console consumer profile](docs/portable-console-consumer.md) uses a scoped MCP protocol connection to Console and owns its domain inspection semantics. It does not load Console runtime modules or act as a Browser Facade. The historical local worker remains a Console-owned execution adapter until separately migrated and qualified.
+
 ## Canonical role
 
 Browser MCP owns:

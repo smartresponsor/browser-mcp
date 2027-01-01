@@ -1,0 +1,10 @@
+{
+  "siteId": "example-control",
+  "hostname": "example-control",
+  "runtimeRoot": "/opt/browser-mcp",
+  "configRoot": "/etc/browser-mcp",
+  "nodeExecutable": "/opt/nodejs/node-v22.24.0-linux-x64/bin/node",
+  "serviceUser": "browser-domain",
+  "listenPort": 18773,
+  "consoleEndpoint": "http://127.0.0.1:3338/mcp"
+}
