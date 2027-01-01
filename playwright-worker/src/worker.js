@@ -2930,12 +2930,12 @@ app.post('/click', guardedPost(async (req, res) => {
     if(classifyFinalActionCandidate(finalControl))throw revisionError('WEB_FINAL_ACTION_REQUIRES_SUBMIT_TOOL','Final submit or destructive controls require the submit tool.');
     before.expectedObservation=finalBefore.expectedObservation;
     before.controlState=finalBefore.controlState;
-    state.actionAttempted=true;actionAttempted = true;
     const kvmLaunch=isIdracLaunch({text,selector,nth,title:before.title,url:before.url});
     const kvmObservation=kvmLaunch?await observeIdracKvmLaunch(target,getPageTargetId):null;
     if(kvmLaunch&&!kvmObservation)throw revisionError('WEB_KVM_OBSERVATION_UNAVAILABLE','Exact KVM opener could not be verified.');
     try {
     await kvmObservation?.ready;
+    state.actionAttempted=true;actionAttempted = true;
     await handle.click();
     if(!kvmObservation)await target.bringToFront().catch(() => {});
     await target.waitForLoadState('domcontentloaded', { timeout: 10000 }).catch(() => {});
@@ -2951,10 +2951,10 @@ app.post('/click', guardedPost(async (req, res) => {
     const { after, transition } = settled;
     const ordinaryVerified = settled.deadlineExceeded !== true && (expected ? expectedTransition(expected,before,after) : verifiedClickTransition(before, after));
     const kvmDiagnostic=await kvmObservation?.finish();
-    const verified=kvmObservation?kvmDiagnostic?.videoVerified===true:ordinaryVerified;
+    const verified=kvmObservation&&!expected?kvmDiagnostic?.videoVerified===true:ordinaryVerified;
     res.json({
       ok: verified,
-      status: kvmDiagnostic?.status ?? (verified ? 'WEB_CLICK_TRANSITION_VERIFIED' : 'WEB_CLICK_POSTCONDITION_UNVERIFIED'),
+      status: (!expected?kvmDiagnostic?.status:undefined) ?? (verified ? 'WEB_CLICK_TRANSITION_VERIFIED' : 'WEB_CLICK_POSTCONDITION_UNVERIFIED'),
       kvmDiagnostic,
       verified,
       retrySafe: false,
