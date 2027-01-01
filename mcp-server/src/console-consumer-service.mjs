@@ -20,6 +20,7 @@ const exactKeys=(x,keys)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys
 const canonical=x=>typeof x==='string'&&path.isAbsolute(x)&&path.resolve(x)===x;
 const validId=x=>typeof x==='string'&&/^[a-zA-Z0-9._:-]{1,120}$/.test(x);
 const targetId=z.string().regex(/^[a-f0-9]{32}$/i);
+const nodeId=z.string().regex(/^[a-zA-Z0-9._-]{1,80}$/).optional();
 const record=x=>x&&typeof x==='object'&&!Array.isArray(x);
 const tokenPattern=/^[a-f0-9]{64}$/;
 function refusal(code){throw Error(code);}
@@ -58,9 +59,10 @@ export async function loadSite(filename){
 }
 function decode(result){
  if(result?.isError){
-  // A provider-declared typed denial is evidence, not a transport failure.
+  // Preserve typed denial identity without treating it as a successful capture.
   const status=result.structuredContent?.status;
-  return {ok:false,status:typeof status==='string'&&/^[A-Z0-9_]{1,120}$/.test(status)?status:'BROWSER_CONSOLE_TOOL_REFUSED'};
+  const node=result.structuredContent?.node_id;
+  return {ok:false,status:typeof status==='string'&&/^[A-Z0-9_]{1,120}$/.test(status)?status:'BROWSER_CONSOLE_TOOL_REFUSED',...(typeof node==='string'&&/^[a-zA-Z0-9._-]{1,80}$/.test(node)?{node_id:node}:{})};
  }
  if(record(result.structuredContent))return result.structuredContent;
  const t=result.content?.filter(c=>c.type==='text');
@@ -96,20 +98,23 @@ export function createDomainServer(site,connector=connectConsole){
   catch{return text({ok:false,status:'BROWSER_CONSOLE_UNAVAILABLE',mutation_attempted:false});}
   finally{await c?.close().catch(()=>{});}
  };
- mcp.registerTool('read_.browser.domain.status',{description:'Verify the independent Browser domain and its Console atomic contract. No browser is launched.',inputSchema:z.object({}).strict(),annotations:{readOnlyHint:true}},()=>use(async c=>{
-  const backend=await c.invoke('read_.web.browser.status',{timeoutMs:2000});
+ mcp.registerTool('read_.browser.domain.status',{description:'Verify the independent Browser domain and its Console atomic contract. No browser is launched.',inputSchema:z.object({nodeId}).strict(),annotations:{readOnlyHint:true}},input=>use(async c=>{
+  const backend=await c.invoke('read_.web.browser.status',{timeoutMs:2000,...(input.nodeId?{nodeId:input.nodeId}:{})});
+  if(input.nodeId&&backend.node_id!==input.nodeId)return {ok:false,status:'BROWSER_NODE_IDENTITY_UNVERIFIED',mutation_authorized:false};
   return {ok:true,status:'BROWSER_DOMAIN_CONSUMER_READY',site_id:site.siteId,hostname:site.hostname,pid:process.pid,
     console_pid:c.health.pid,console_tool_count:consoleAtomicReads.length,console_module_dependency:false,
-    mutation_authorized:false,browser_backend:{ok:backend.ok===true,status:typeof backend.status==='string'?backend.status:'UNKNOWN',visibility_verified:backend.visibility_verified===true,user_interaction_ready:backend.user_interaction_ready===true}};
+    mutation_authorized:false,browser_backend:{ok:backend.ok===true,status:typeof backend.status==='string'?backend.status:'UNKNOWN',...(input.nodeId?{node_id:input.nodeId}:{}),...(Number.isInteger(backend.page_target_count)?{page_target_count:backend.page_target_count}:{}),visibility_verified:backend.visibility_verified===true,user_interaction_ready:backend.user_interaction_ready===true}};
  }));
- mcp.registerTool('read_.browser.domain.inspect',{description:'Inspect one exact target with Console-owned revision-bound DOM and semantic form capture; never changes the target.',inputSchema:z.object({targetId,browserSession:z.enum(['isolated','visible'])}).strict(),annotations:{readOnlyHint:true}},input=>use(async c=>{
-  const {targetId,browserSession}=input;
-  const dom=await c.invoke('read_.web.page.capture.dom',{targetId,browserSession});
-  if(dom.ok!==true||dom.targetId!==targetId||dom.captureView!=='dom')return {ok:false,status:'BROWSER_DOM_IDENTITY_UNVERIFIED',providerStatus:typeof dom.status==='string'?dom.status:'UNKNOWN',mutation_attempted:false};
-  const form=await c.invoke('read_.web.page.capture.form',{targetId,browserSession});
-  if(form.ok!==true||form.targetId!==targetId||form.captureView!=='form'||typeof dom.pageRevision!=='string'||dom.pageRevision!==form.pageRevision)
+ mcp.registerTool('read_.browser.domain.inspect',{description:'Inspect one exact target with Console-owned revision-bound DOM and semantic form capture; never changes the target.',inputSchema:z.object({targetId,browserSession:z.enum(['isolated','visible']),nodeId}).strict(),annotations:{readOnlyHint:true}},input=>use(async c=>{
+  const {targetId,browserSession,nodeId}=input;
+  if(nodeId&&browserSession!=='visible')return {ok:false,status:'BROWSER_NODE_VISIBLE_PROFILE_REQUIRED',mutation_attempted:false};
+  const args={targetId,browserSession,...(nodeId?{nodeId}:{})};
+  const dom=await c.invoke('read_.web.page.capture.dom',args);
+  if(dom.ok!==true||dom.targetId!==targetId||dom.captureView!=='dom'||nodeId&&dom.node_id!==nodeId)return {ok:false,status:'BROWSER_DOM_IDENTITY_UNVERIFIED',providerStatus:typeof dom.status==='string'?dom.status:'UNKNOWN',mutation_attempted:false};
+  const form=await c.invoke('read_.web.page.capture.form',args);
+  if(form.ok!==true||form.targetId!==targetId||form.captureView!=='form'||nodeId&&form.node_id!==nodeId||typeof dom.pageRevision!=='string'||dom.pageRevision!==form.pageRevision)
    return {ok:false,status:'BROWSER_CAPTURE_REVISION_UNVERIFIED',mutation_attempted:false};
-  const result={ok:true,status:'BROWSER_DOMAIN_INSPECTION_VERIFIED',targetId,pageRevision:form.pageRevision,formRevision:form.formRevision,dom,form,mutation_attempted:false};
+  const result={ok:true,status:'BROWSER_DOMAIN_INSPECTION_VERIFIED',targetId,...(nodeId?{node_id:nodeId}:{}),pageRevision:form.pageRevision,formRevision:form.formRevision,dom,form,mutation_attempted:false};
   if(JSON.stringify(result).length>262144)return {ok:false,status:'BROWSER_CAPTURE_TOO_LARGE',mutation_attempted:false};
   return result;
  }));
