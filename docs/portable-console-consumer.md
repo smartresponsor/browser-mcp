@@ -78,3 +78,13 @@ This runs a real separate Console process with Browser's canonical definitions,
 tests scope/identity and exact revision behavior, and verifies the independent
 runtime through MCP. It does not claim browser action availability on a headless
 site.
+
+## Named browser nodes
+Status and exact inspection accept an optional `nodeId` (e.g. an operator-registered
+`desktop`, `jobs`, or `finance`). Browser MCP sends that explicit identity
+to Console's atomic router; it never accepts a remote IP, token, or raw CDP
+endpoint from a caller. Console owns the protected per-node registry and mutually
+authenticated transport. A selected node must return the exact node identity and
+a consistent target/revision across DOM and form. On missing nodeId, the old local
+Control path is unchanged. A selected remote node accepts only its visible
+read-only profile; no implicit fallback or mutation is admitted.
