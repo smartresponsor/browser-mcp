@@ -19,7 +19,7 @@ export const consoleAtomicReads=Object.freeze([
 const exactKeys=(x,keys)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
 const canonical=x=>typeof x==='string'&&path.isAbsolute(x)&&path.resolve(x)===x;
 const validId=x=>typeof x==='string'&&/^[a-zA-Z0-9._:-]{1,120}$/.test(x);
-const targetId=z.string().regex(/^[a-f0-9]{32}$/i);
+const targetId=z.string().regex(/^[A-Fa-f0-9]{32}$/);
 const nodeId=z.string().regex(/^[a-zA-Z0-9._-]{1,80}$/).optional();
 const fixtureAtomic='write.web.node.fixture.action';
 const record=x=>x&&typeof x==='object'&&!Array.isArray(x);
@@ -50,14 +50,20 @@ export async function loadSite(filename){
  if(parent.uid!==0||!parent.isDirectory()||parent.mode&0o022||st.uid!==0||!st.isFile()||st.nlink!==1||st.mode&0o022||st.size>16384)refusal('BROWSER_SITE_CUSTODY');
  const config=JSON.parse(await readFile(filename,'utf8'));
  const keys=['profile','siteId','hostname','listenPort','ingressCredentialFile','consoleEndpoint','consoleCredentialFile'];
- if(!(exactKeys(config,keys)||(exactKeys(config,[...keys,'fixtureTestNode'])&&validId(config.fixtureTestNode)))||
+ if(!(exactKeys(config,keys)||(exactKeys(config,[...keys,'fixtureTestNode'])&&validId(config.fixtureTestNode))||(exactKeys(config,[...keys,'fixtureTestNode','loopFixtureCredentialFile'])&&validId(config.fixtureTestNode)&&canonical(config.loopFixtureCredentialFile)))||
     config.profile!=='console-consumer' || !validId(config.siteId)||config.hostname!==os.hostname()||
     !Number.isInteger(config.listenPort)||config.listenPort<1024||config.listenPort>65535)refusal('BROWSER_SITE_INVALID');
  validateConsoleEndpoint(config.consoleEndpoint);
  if(new URL(config.consoleEndpoint).port===String(config.listenPort)||config.ingressCredentialFile===config.consoleCredentialFile)refusal('BROWSER_SITE_OVERLAP');
  const ingressToken=await ownerCredential(config.ingressCredentialFile),consoleToken=await ownerCredential(config.consoleCredentialFile);
  if(ingressToken===consoleToken)refusal('BROWSER_CREDENTIAL_REUSE_DENIED');
- return {...config,ingressToken,consoleToken};
+ let loopFixtureToken;
+ if(config.loopFixtureCredentialFile){
+  if([config.ingressCredentialFile,config.consoleCredentialFile,filename].includes(config.loopFixtureCredentialFile))refusal('BROWSER_CREDENTIAL_REUSE_DENIED');
+  loopFixtureToken=await ownerCredential(config.loopFixtureCredentialFile);
+  if(loopFixtureToken===ingressToken||loopFixtureToken===consoleToken)refusal('BROWSER_CREDENTIAL_REUSE_DENIED');
+ }
+ return {...config,ingressToken,consoleToken,loopFixtureToken};
 }
 function decode(result){
  if(result?.isError){
@@ -96,8 +102,9 @@ export async function connectConsole(endpoint,token,fixtureTest=false){
  }catch(e){await c.close().catch(()=>{});throw e;}
 }
 const text=value=>({structuredContent:value,content:[{type:'text',text:JSON.stringify(value)}]});
-export function createDomainServer(site,connector=connectConsole){
- const mcp=new McpServer({name:'browser-mcp',version:'1.0.0'});
+export function createDomainServer(site,connector=connectConsole,role='external'){
+ if(role==='loop-fixture'&&!site.fixtureTestNode)refusal('BROWSER_LOOP_FIXTURE_UNAVAILABLE');
+ const mcp=new McpServer({name:role==='loop-fixture'?'browser-mcp-loop-fixture':'browser-mcp',version:'1.0.0'});
  const use=async(fn)=>{
   let c;
   try{c=await connector(site.consoleEndpoint,site.consoleToken,Boolean(site.fixtureTestNode));return text(await fn(c));}
@@ -105,6 +112,7 @@ export function createDomainServer(site,connector=connectConsole){
   finally{await c?.close().catch(()=>{});}
  };
  mcp.registerTool('read_.browser.domain.status',{description:'Verify the independent Browser domain and its Console atomic contract. No browser is launched.',inputSchema:z.object({nodeId}).strict(),annotations:{readOnlyHint:true}},input=>use(async c=>{
+  if(role==='loop-fixture'&&input.nodeId!==site.fixtureTestNode)return {ok:false,status:'BROWSER_FIXTURE_NODE_DENIED',mutation_authorized:false};
   const backend=await c.invoke('read_.web.browser.status',{timeoutMs:2000,...(input.nodeId?{nodeId:input.nodeId}:{})});
   if(input.nodeId&&backend.node_id!==input.nodeId)return {ok:false,status:'BROWSER_NODE_IDENTITY_UNVERIFIED',mutation_authorized:false};
   return {ok:true,status:'BROWSER_DOMAIN_CONSUMER_READY',site_id:site.siteId,hostname:site.hostname,pid:process.pid,
@@ -113,6 +121,7 @@ export function createDomainServer(site,connector=connectConsole){
  }));
  mcp.registerTool('read_.browser.domain.inspect',{description:'Inspect one exact target with Console-owned revision-bound DOM and semantic form capture; never changes the target.',inputSchema:z.object({targetId,browserSession:z.enum(['isolated','visible']),nodeId}).strict(),annotations:{readOnlyHint:true}},input=>use(async c=>{
   const {targetId,browserSession,nodeId}=input;
+  if(role==='loop-fixture'&&nodeId!==site.fixtureTestNode)return {ok:false,status:'BROWSER_FIXTURE_NODE_DENIED',mutation_attempted:false};
   if(nodeId&&browserSession!=='visible')return {ok:false,status:'BROWSER_NODE_VISIBLE_PROFILE_REQUIRED',mutation_attempted:false};
   const args={targetId,browserSession,...(nodeId?{nodeId}:{})};
   const dom=await c.invoke('read_.web.page.capture.dom',args);
@@ -143,12 +152,13 @@ export function createDomainServer(site,connector=connectConsole){
 export function createHttp(site){
  return createServer({requestTimeout:30000,headersTimeout:5000},async(req,res)=>{
   const send=(s,v)=>{if(!res.headersSent)res.writeHead(s,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(v));};
-  if(req.url!=='/mcp')return send(404,{error:'NOT_FOUND'});
+  const role=req.url==='/mcp'?'external':req.url==='/mcp/loop-fixture'&&site.loopFixtureToken?'loop-fixture':null;
+  if(!role)return send(404,{error:'NOT_FOUND'});
   if(req.method!=='POST')return send(405,{error:'POST_REQUIRED'});
-  const auth=req.headers.authorization;
-  if(typeof auth!=='string'||!/^Bearer [a-f0-9]{64}$/.test(auth)||!timingSafeEqual(Buffer.from(auth.slice(7)),Buffer.from(site.ingressToken)))return send(401,{error:'AUTHENTICATION_REQUIRED'});
+  const auth=req.headers.authorization,token=role==='loop-fixture'?site.loopFixtureToken:site.ingressToken;
+  if(typeof auth!=='string'||!/^Bearer [a-f0-9]{64}$/.test(auth)||!timingSafeEqual(Buffer.from(auth.slice(7)),Buffer.from(token)))return send(401,{error:'AUTHENTICATION_REQUIRED'});
   let body;try{const chunks=[];let size=0;for await(const c of req){size+=c.length;if(size>65536)return send(413,{error:'BODY_LIMIT'});chunks.push(c);}body=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!record(body))return send(400,{error:'BAD_REQUEST'});}catch{return send(400,{error:'BAD_REQUEST'});}
-  const mcp=createDomainServer(site),t=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
+  const mcp=createDomainServer(site,connectConsole,role),t=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
   res.once('close',()=>{void t.close().catch(()=>{});void mcp.close().catch(()=>{});});
   try{await mcp.connect(t);await t.handleRequest(req,res,body);}catch{if(!res.headersSent)send(500,{error:'BROWSER_PROTOCOL_ERROR'});else res.destroy();}
  });

@@ -45,6 +45,22 @@ try{
  const r=(await fc.callTool({name:'write.browser.domain.fixture.step',arguments:{...args,nodeId:'desktop'}})).structuredContent;
  assert.equal(r.ok,true);assert.equal(r.fixture_test_only,true);assert.equal(fixtureCalls[0].name,'write.web.node.fixture.action');
 }finally{await fc.close();await fixtureServer.close();}
+const loopKey=token(),split=createHttp({...site,fixtureTestNode:'desktop',loopFixtureToken:loopKey});
+await new Promise(ok=>split.listen(0,'127.0.0.1',ok));
+const localUrl=new URL(`http://127.0.0.1:${split.address().port}/mcp`),loopUrl=new URL(localUrl+'/loop-fixture');
+let lc;
+try{
+ for(const [url,key] of [[localUrl,loopKey],[loopUrl,site.ingressToken],[loopUrl,null]]){
+  assert.equal((await fetch(url,{method:'POST',headers:key?{authorization:'Bearer '+key}:{},body:'{}'})).status,401);
+ }
+ lc=new Client({name:'loop-fixture',version:'1'});
+ await lc.connect(new StreamableHTTPClientTransport(loopUrl,{requestInit:{headers:{authorization:'Bearer '+loopKey}}}));
+ assert.equal(lc.getServerVersion().name,'browser-mcp-loop-fixture');
+ const tools=(await lc.listTools()).tools;
+ assert.equal(tools.length,3);
+ assert.equal(tools.find(t=>t.name==='read_.browser.domain.inspect').inputSchema.properties.targetId.pattern,'^[A-Fa-f0-9]{32}$');
+}finally{await lc?.close().catch(()=>{});await new Promise(ok=>split.close(ok));}
+
 
 const consoleSource=process.env.CONSOLE_MCP_TEST_SOURCE;
 if(!consoleSource)throw Error('CONSOLE_MCP_TEST_SOURCE required for real contract qualification');
