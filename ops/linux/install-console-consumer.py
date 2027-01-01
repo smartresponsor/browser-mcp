@@ -106,7 +106,8 @@ def main():
     try:
         unpack(archive,stage);os.chmod(stage,0o755)
         stage.rename(runtime);created.append(runtime)
-        config.mkdir(mode=0o750);os.chown(config,0,u.pw_gid);created.append(config)
+        config.mkdir(mode=0o750);os.chown(config,0,u.pw_gid);os.chmod(config,0o750);created.append(config)
+        need((config.stat().st_mode&0o777)==0o750,"SERVICE_CONFIG_TRAVERSE")
         write(config/"site.json",(json.dumps(cfg,indent=2)+"\n").encode(),0o640,0,u.pw_gid)
         write(config/"console-atomic-token",raw,0o400,u.pw_uid,u.pw_gid)
         write(config/"ingress-token",(secrets.token_hex(32)+"\n").encode(),0o400,u.pw_uid,u.pw_gid)
