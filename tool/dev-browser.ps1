@@ -89,7 +89,20 @@ $SharedBrowserOwnerScript = Join-Path $Root 'tool\shared-browser.ps1'
 $McpWorkspaceRoot = Split-Path -Parent $Root
 $SharedSecretRuntime = Join-Path $McpWorkspaceRoot 'AwsSecretContract\tool\secret-runtime.ps1'
 $RequestedSupervisorCommand = $Command
-if (Test-Path -LiteralPath $SharedSecretRuntime -PathType Leaf) {
+# Opt-in Vaulting child mode is a routing marker, not proof of authorization.
+if ($env:VAULTING_RUNTIME_CHILD) {
+    if ($env:VAULTING_RUNTIME_CHILD -cne '1') { throw 'VAULTING_RUNTIME_CHILD_INVALID' }
+    foreach ($required in @('BROWSER_MCP_UPSTREAM_TOKEN', 'BROWSER_MCP_BROWSER_WORKER_TOKEN')) {
+        if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($required, 'Process'))) {
+            throw "VAULTING_PRELOADED_BROWSER_SECRET_REQUIRED:$required"
+        }
+    }
+    # Scheduler/service transitions do not inherit this process envelope.
+    # Keep them on the legacy launcher until their owner-local wrapper is qualified.
+    if ($Command -notin @('status', 'doctor', 'doctor-json', 'runtime-doctor', 'watch-status', 'shared-browser-status', 'browser-cdp-targets', 'smoke-local', 'smoke-mcp', 'named-tunnel-status', 'check-cloudflared', 'check-wrangler', 'show-startup-task', 'show-mcp-startup-task')) {
+        throw 'VAULTING_CHILD_BROWSER_LIFECYCLE_NOT_QUALIFIED'
+    }
+} elseif (Test-Path -LiteralPath $SharedSecretRuntime -PathType Leaf) {
     . $SharedSecretRuntime -Command export-env -Consumer browser-mcp -IncludePrevious
 }
 $Root = $WebRoot
