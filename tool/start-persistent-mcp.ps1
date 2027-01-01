@@ -10,7 +10,15 @@ $errFile = Join-Path $logDir 'mcp-server.err.log'
 $mcpWorkspaceRoot = Split-Path -Parent $root
 $sharedSecretRuntime = Join-Path $mcpWorkspaceRoot 'AwsSecretContract\tool\secret-runtime.ps1'
 
-if (Test-Path -LiteralPath $sharedSecretRuntime -PathType Leaf) {
+# Opt-in Vaulting child mode is a routing marker, not proof of authorization.
+if ($env:VAULTING_RUNTIME_CHILD) {
+    if ($env:VAULTING_RUNTIME_CHILD -cne '1') { throw 'VAULTING_RUNTIME_CHILD_INVALID' }
+    foreach ($required in @('BROWSER_MCP_UPSTREAM_TOKEN', 'BROWSER_MCP_BROWSER_WORKER_TOKEN')) {
+        if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($required, 'Process'))) {
+            throw "VAULTING_PRELOADED_BROWSER_SECRET_REQUIRED:$required"
+        }
+    }
+} elseif (Test-Path -LiteralPath $sharedSecretRuntime -PathType Leaf) {
     . $sharedSecretRuntime -Command export-env -Consumer browser-mcp -IncludePrevious
 }
 
