@@ -54,6 +54,7 @@ import {
 } from './browser-policy.js';
 import { settleClickTransition } from './click-transition-settle.js';
 import { collectLegacyFrameDom, uniqueNestedNavigation, boundedInlineScreenshot } from './legacy-frame-dom.js';
+import { observeClickPopup } from './popup-postcondition.js';
 import { normalizeSubmitControl, bindSubmitControl, assertSubmitControl } from './submit-control.js';
 import { beginActionEvidence, finishActionEvidence, inspectActionEvidence } from './action-evidence.js';
 import { validateExpectedOutcome, submitReviewBinding, observeExpectedOutcome, assertFreshExpectation, expectedTransition } from './expected-outcome.js';
@@ -2929,8 +2930,11 @@ app.post('/click', guardedPost(async (req, res) => {
     before.expectedObservation=finalBefore.expectedObservation;
     before.controlState=finalBefore.controlState;
     state.actionAttempted=true;actionAttempted = true;
+    const popupObservation=observeClickPopup(target,getPageTargetId);
+    try {
     await handle.click();
-    await target.bringToFront().catch(() => {});
+    const earlyPopup=await popupObservation.prove({timeoutMs:750});
+    if(!earlyPopup)await target.bringToFront().catch(() => {});
     await target.waitForLoadState('domcontentloaded', { timeout: 10000 }).catch(() => {});
     await ensureNotChallenge(target, { allowLoginInspection: googleSso });
     const initialAfter = await captureBoundAction(target, { screenshot: false, allowLoginInspection: googleSso }, handle, expected);
@@ -2942,7 +2946,8 @@ app.post('/click', guardedPost(async (req, res) => {
       verifyTransition: expected ? (a,b) => expectedTransition(expected,a,b) : verifiedClickTransition
     });
     const { after, transition } = settled;
-    const verified = settled.deadlineExceeded !== true && (expected ? expectedTransition(expected,before,after) : verifiedClickTransition(before, after));
+    const openedPopup=await popupObservation.prove({timeoutMs:0});
+    const verified = settled.deadlineExceeded !== true && (expected ? expectedTransition(expected,before,after) : verifiedClickTransition(before, after)||!!openedPopup);
     res.json({
       ok: verified,
       status: verified ? 'WEB_CLICK_TRANSITION_VERIFIED' : 'WEB_CLICK_POSTCONDITION_UNVERIFIED',
@@ -2956,7 +2961,8 @@ app.post('/click', guardedPost(async (req, res) => {
         observedDelayedTransition: settled.settled,
         elapsedMs: settled.elapsedMs
       },
-      transition,
+      transition:{...transition,popupOpened:!!openedPopup},
+      openedPopup,
       before: {
         targetId: before.targetId,
         pageRevision: before.pageRevision,
@@ -2974,6 +2980,7 @@ app.post('/click', guardedPost(async (req, res) => {
         ? 'Continue from the returned target/page/form revisions.'
         : 'Inspect the current page before deciding the next action. Do not automatically repeat the click.'
     });
+    } finally { popupObservation.dispose(); }
     } finally { await handle.dispose().catch(() => {}); }
   } catch (error) {
     if (actionAttempted) {
