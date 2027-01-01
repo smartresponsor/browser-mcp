@@ -54,6 +54,7 @@ import {
 } from './browser-policy.js';
 import { settleClickTransition } from './click-transition-settle.js';
 import { collectLegacyFrameDom, uniqueNestedNavigation, boundedInlineScreenshot } from './legacy-frame-dom.js';
+import { isIdracLaunch, observeIdracKvmLaunch, recentKvmDiagnostic } from './idrac-kvm-observation.js';
 import { normalizeSubmitControl, bindSubmitControl, assertSubmitControl } from './submit-control.js';
 import { beginActionEvidence, finishActionEvidence, inspectActionEvidence } from './action-evidence.js';
 import { validateExpectedOutcome, submitReviewBinding, observeExpectedOutcome, assertFreshExpectation, expectedTransition } from './expected-outcome.js';
@@ -1279,6 +1280,7 @@ async function capturePageArtifact(target, { screenshot = false, screenshotPrefi
   return {
     ...artifact,
     reviewHash,
+    kvmDiagnostic: recentKvmDiagnostic(target,targetId,new URL(url).origin),
     screenshot: screenshot ? await writeReviewScreenshot(target, screenshotPrefix) : null
   };
 }
@@ -2929,8 +2931,13 @@ app.post('/click', guardedPost(async (req, res) => {
     before.expectedObservation=finalBefore.expectedObservation;
     before.controlState=finalBefore.controlState;
     state.actionAttempted=true;actionAttempted = true;
+    const kvmLaunch=isIdracLaunch({text,selector,nth,title:before.title,url:before.url});
+    const kvmObservation=kvmLaunch?await observeIdracKvmLaunch(target,getPageTargetId):null;
+    if(kvmLaunch&&!kvmObservation)throw revisionError('WEB_KVM_OBSERVATION_UNAVAILABLE','Exact KVM opener could not be verified.');
+    try {
+    await kvmObservation?.ready;
     await handle.click();
-    await target.bringToFront().catch(() => {});
+    if(!kvmObservation)await target.bringToFront().catch(() => {});
     await target.waitForLoadState('domcontentloaded', { timeout: 10000 }).catch(() => {});
     await ensureNotChallenge(target, { allowLoginInspection: googleSso });
     const initialAfter = await captureBoundAction(target, { screenshot: false, allowLoginInspection: googleSso }, handle, expected);
@@ -2942,10 +2949,13 @@ app.post('/click', guardedPost(async (req, res) => {
       verifyTransition: expected ? (a,b) => expectedTransition(expected,a,b) : verifiedClickTransition
     });
     const { after, transition } = settled;
-    const verified = settled.deadlineExceeded !== true && (expected ? expectedTransition(expected,before,after) : verifiedClickTransition(before, after));
+    const ordinaryVerified = settled.deadlineExceeded !== true && (expected ? expectedTransition(expected,before,after) : verifiedClickTransition(before, after));
+    const kvmDiagnostic=await kvmObservation?.finish();
+    const verified=kvmObservation?kvmDiagnostic?.videoVerified===true:ordinaryVerified;
     res.json({
       ok: verified,
-      status: verified ? 'WEB_CLICK_TRANSITION_VERIFIED' : 'WEB_CLICK_POSTCONDITION_UNVERIFIED',
+      status: kvmDiagnostic?.status ?? (verified ? 'WEB_CLICK_TRANSITION_VERIFIED' : 'WEB_CLICK_POSTCONDITION_UNVERIFIED'),
+      kvmDiagnostic,
       verified,
       retrySafe: false,
       externalActionMayHaveOccurred: true,
@@ -2974,6 +2984,7 @@ app.post('/click', guardedPost(async (req, res) => {
         ? 'Continue from the returned target/page/form revisions.'
         : 'Inspect the current page before deciding the next action. Do not automatically repeat the click.'
     });
+    } finally { await kvmObservation?.dispose(); }
     } finally { await handle.dispose().catch(() => {}); }
   } catch (error) {
     if (actionAttempted) {
