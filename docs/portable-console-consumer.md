@@ -88,3 +88,15 @@ authenticated transport. A selected node must return the exact node identity and
 a consistent target/revision across DOM and form. On missing nodeId, the old local
 Control path is unchanged. A selected remote node accepts only its visible
 read-only profile; no implicit fallback or mutation is admitted.
+
+## Qualification fixture action lane (opt-in)
+For an operator-provisioned local, pinned qualification page only, the Browser
+site may additionally specify `fixtureTestNode` (a registered node ID). Console
+must explicitly enable its experimental Browser fixture atomic profile, and
+the remote node must have a protected fixture policy. No arbitrary URL,
+selector, field value, credential or external submission is admitted by this
+lane. The explicit `write.browser.domain.fixture.step` operation performs one
+confirmed, revision-bound fill, preview click or local submit, with node
+identity checks and no automatic retry. The local fixture prohibits network
+connections and external form submission. General browser mutation authority
+remains false. Removing the opt-in restores the six-read-tool contract.
