@@ -1,0 +1,134 @@
+// Portable Browser domain service: consume Console's versioned atomic MCP
+// contract; never import Console source, launch a browser, or expose a raw proxy.
+import { createServer } from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
+import { readFile,lstat,realpath,open } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { z } from 'zod';
+
+export const consoleAtomicReads=Object.freeze([
+ 'read_.system.console.health','read_.web.browser.status','read_.web.browser.inventory',
+ 'read_.web.browser.targets','read_.web.page.capture.dom','read_.web.page.capture.form'
+]);
+const exactKeys=(x,keys)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
+const canonical=x=>typeof x==='string'&&path.isAbsolute(x)&&path.resolve(x)===x;
+const validId=x=>typeof x==='string'&&/^[a-zA-Z0-9._:-]{1,120}$/.test(x);
+const targetId=z.string().regex(/^[a-f0-9]{32}$/i);
+const record=x=>x&&typeof x==='object'&&!Array.isArray(x);
+const tokenPattern=/^[a-f0-9]{64}$/;
+function refusal(code){throw Error(code);}
+export function validateConsoleEndpoint(endpoint){
+ const m=/^http:\/\/127\.0\.0\.1:(\d{4,5})\/mcp$/.exec(endpoint);
+ if(!m||Number(m[1])<1024||Number(m[1])>65535||[3333,3334,3335,3336,3337].includes(Number(m[1])))refusal('BROWSER_CONSOLE_PRIVATE_ENDPOINT_REQUIRED');
+ return endpoint;
+}
+async function ownerCredential(file){
+ if(!canonical(file)||await realpath(file)!==file)refusal('BROWSER_CREDENTIAL_CUSTODY');
+ const parent=await lstat(path.dirname(file));
+ if(!parent.isDirectory()||parent.isSymbolicLink()||(parent.mode&0o022)||![0,process.getuid()].includes(parent.uid))refusal('BROWSER_CREDENTIAL_CUSTODY');
+ const fd=await open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+ try{
+  const st=await fd.stat();
+  if(!st.isFile()||st.uid!==process.getuid()||st.nlink!==1||st.mode%512!==0o400||![64,65].includes(st.size))refusal('BROWSER_CREDENTIAL_CUSTODY');
+  const s=(await fd.readFile('utf8')).trim();
+  const after=await fd.stat();
+  if(!tokenPattern.test(s)||st.ctimeMs!==after.ctimeMs||st.size!==after.size)refusal('BROWSER_CREDENTIAL_INVALID');
+  return s;
+ }finally{await fd.close();}
+}
+export async function loadSite(filename){
+ if(process.platform!=='linux'||process.getuid()===0||!canonical(filename)||await realpath(filename)!==filename)refusal('BROWSER_SITE_INVALID');
+ const parent=await lstat(path.dirname(filename)),st=await lstat(filename);
+ if(parent.uid!==0||!parent.isDirectory()||parent.mode&0o022||st.uid!==0||!st.isFile()||st.nlink!==1||st.mode&0o022||st.size>16384)refusal('BROWSER_SITE_CUSTODY');
+ const config=JSON.parse(await readFile(filename,'utf8'));
+ if(!exactKeys(config,['profile','siteId','hostname','listenPort','ingressCredentialFile','consoleEndpoint','consoleCredentialFile'])||
+    config.profile!=='console-consumer' || !validId(config.siteId)||config.hostname!==os.hostname()||
+    !Number.isInteger(config.listenPort)||config.listenPort<1024||config.listenPort>65535)refusal('BROWSER_SITE_INVALID');
+ validateConsoleEndpoint(config.consoleEndpoint);
+ if(new URL(config.consoleEndpoint).port===String(config.listenPort)||config.ingressCredentialFile===config.consoleCredentialFile)refusal('BROWSER_SITE_OVERLAP');
+ const ingressToken=await ownerCredential(config.ingressCredentialFile),consoleToken=await ownerCredential(config.consoleCredentialFile);
+ if(ingressToken===consoleToken)refusal('BROWSER_CREDENTIAL_REUSE_DENIED');
+ return {...config,ingressToken,consoleToken};
+}
+function decode(result){
+ if(result?.isError)return {ok:false,status:'BROWSER_CONSOLE_TOOL_REFUSED'};
+ if(record(result.structuredContent))return result.structuredContent;
+ const t=result.content?.filter(c=>c.type==='text');
+ if(t?.length===1&&t[0].text.length<=262144){try{const v=JSON.parse(t[0].text);if(record(v))return v;}catch{}}
+ return {ok:false,status:'BROWSER_CONSOLE_RESPONSE_INVALID'};
+}
+export async function connectConsole(endpoint,token){
+ validateConsoleEndpoint(endpoint);if(!tokenPattern.test(token))refusal('BROWSER_CONSOLE_CREDENTIAL_INVALID');
+ const c=new Client({name:'browser-mcp-domain-consumer',version:'1'});
+ const transport=new StreamableHTTPClientTransport(new URL(endpoint),{requestInit:{headers:{authorization:'Bearer '+token},redirect:'error'}});
+ try{
+  await c.connect(transport,{timeout:10000});
+  if(c.getServerVersion()?.name!=='console-browser-consumer')refusal('BROWSER_CONSOLE_IDENTITY_MISMATCH');
+  const catalog=(await c.listTools({}, {timeout:10000})).tools;
+  if(catalog.length!==consoleAtomicReads.length||new Set(catalog.map(t=>t.name)).size!==consoleAtomicReads.length||
+    catalog.some(t=>!consoleAtomicReads.includes(t.name)||t.annotations?.readOnlyHint!==true||/definitions could not be loaded/i.test(t.description||'')))
+    refusal('BROWSER_CONSOLE_CONTRACT_MISMATCH');
+  const invoke=async(name,args)=>{
+   if(!consoleAtomicReads.includes(name))refusal('BROWSER_CONSOLE_ATOMIC_READ_ONLY');
+   return decode(await c.callTool({name,arguments:args},undefined,{timeout:12000}));
+  };
+  const health=await invoke('read_.system.console.health',{});
+  if(health.ok!==true||!Number.isInteger(health.pid)||health.pid<=0)refusal('BROWSER_CONSOLE_HEALTH_UNVERIFIED');
+  return {invoke,health,close:()=>c.close()};
+ }catch(e){await c.close().catch(()=>{});throw e;}
+}
+const text=value=>({structuredContent:value,content:[{type:'text',text:JSON.stringify(value)}]});
+export function createDomainServer(site,connector=connectConsole){
+ const mcp=new McpServer({name:'browser-mcp',version:'1.0.0'});
+ const use=async(fn)=>{
+  let c;
+  try{c=await connector(site.consoleEndpoint,site.consoleToken);return text(await fn(c));}
+  catch{return text({ok:false,status:'BROWSER_CONSOLE_UNAVAILABLE',mutation_attempted:false});}
+  finally{await c?.close().catch(()=>{});}
+ };
+ mcp.registerTool('read_.browser.domain.status',{description:'Verify the independent Browser domain and its Console atomic contract. No browser is launched.',inputSchema:z.object({}).strict(),annotations:{readOnlyHint:true}},()=>use(async c=>{
+  const backend=await c.invoke('read_.web.browser.status',{timeoutMs:2000});
+  return {ok:true,status:'BROWSER_DOMAIN_CONSUMER_READY',site_id:site.siteId,hostname:site.hostname,pid:process.pid,
+    console_pid:c.health.pid,console_tool_count:consoleAtomicReads.length,console_module_dependency:false,
+    mutation_authorized:false,browser_backend:{ok:backend.ok===true,status:typeof backend.status==='string'?backend.status:'UNKNOWN',visibility_verified:backend.visibility_verified===true,user_interaction_ready:backend.user_interaction_ready===true}};
+ }));
+ mcp.registerTool('read_.browser.domain.inspect',{description:'Inspect one exact target with Console-owned revision-bound DOM and semantic form capture; never changes the target.',inputSchema:z.object({targetId,browserSession:z.enum(['isolated','visible'])}).strict(),annotations:{readOnlyHint:true}},input=>use(async c=>{
+  const {targetId,browserSession}=input;
+  const dom=await c.invoke('read_.web.page.capture.dom',{targetId,browserSession});
+  if(dom.ok!==true||dom.targetId!==targetId||dom.captureView!=='dom')return {ok:false,status:'BROWSER_DOM_IDENTITY_UNVERIFIED',providerStatus:typeof dom.status==='string'?dom.status:'UNKNOWN',mutation_attempted:false};
+  const form=await c.invoke('read_.web.page.capture.form',{targetId,browserSession});
+  if(form.ok!==true||form.targetId!==targetId||form.captureView!=='form'||typeof dom.pageRevision!=='string'||dom.pageRevision!==form.pageRevision)
+   return {ok:false,status:'BROWSER_CAPTURE_REVISION_UNVERIFIED',mutation_attempted:false};
+  const result={ok:true,status:'BROWSER_DOMAIN_INSPECTION_VERIFIED',targetId,pageRevision:form.pageRevision,formRevision:form.formRevision,dom,form,mutation_attempted:false};
+  if(JSON.stringify(result).length>262144)return {ok:false,status:'BROWSER_CAPTURE_TOO_LARGE',mutation_attempted:false};
+  return result;
+ }));
+ return mcp;
+}
+export function createHttp(site){
+ return createServer({requestTimeout:30000,headersTimeout:5000},async(req,res)=>{
+  const send=(s,v)=>{if(!res.headersSent)res.writeHead(s,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(v));};
+  if(req.url!=='/mcp')return send(404,{error:'NOT_FOUND'});
+  if(req.method!=='POST')return send(405,{error:'POST_REQUIRED'});
+  const auth=req.headers.authorization;
+  if(typeof auth!=='string'||!/^Bearer [a-f0-9]{64}$/.test(auth)||!timingSafeEqual(Buffer.from(auth.slice(7)),Buffer.from(site.ingressToken)))return send(401,{error:'AUTHENTICATION_REQUIRED'});
+  let body;try{const chunks=[];let size=0;for await(const c of req){size+=c.length;if(size>65536)return send(413,{error:'BODY_LIMIT'});chunks.push(c);}body=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!record(body))return send(400,{error:'BAD_REQUEST'});}catch{return send(400,{error:'BAD_REQUEST'});}
+  const mcp=createDomainServer(site),t=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
+  res.once('close',()=>{void t.close().catch(()=>{});void mcp.close().catch(()=>{});});
+  try{await mcp.connect(t);await t.handleRequest(req,res,body);}catch{if(!res.headersSent)send(500,{error:'BROWSER_PROTOCOL_ERROR'});else res.destroy();}
+ });
+}
+if(process.argv[1] && path.resolve(process.argv[1])===new URL(import.meta.url).pathname){
+ try{
+  const site=await loadSite(process.argv[2]);const server=createHttp(site);
+  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(site.listenPort,'127.0.0.1',resolve);});
+  for(const sig of ['SIGTERM','SIGINT'])process.once(sig,()=>server.close(()=>process.exit(0)));
+  console.log(JSON.stringify({status:'BROWSER_CONSUMER_LISTENING',site_id:site.siteId,port:site.listenPort,mutation_authorized:false}));
+ }catch{console.error('BROWSER_CONSUMER_START_DENIED');process.exitCode=1;}
+}
