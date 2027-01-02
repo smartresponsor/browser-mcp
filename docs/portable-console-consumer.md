@@ -135,3 +135,15 @@ ambiguous controls, and authentication/CAPTCHA/MFA competition remain denied.
 No new catalog entry, facade transport or browser ownership is introduced.
 The external Browser consumer continues projecting the existing explicit
 Console command with cookieConsentAction=reject_optional.
+
+## Node-local document import
+
+The external native Browser projection includes `web.artifact.import`.
+It forwards an explicitly approved SHA-256-bound PDF to the selected node's
+atomic Console importer. Unlike a form operation, this step needs no page
+or browser session; the node ID is mandatory. It returns the node-local
+relative artifact reference for the separate revision-bound
+`web.form.upload` action. Old native catalogs continue their existing
+operations but do not admit file import. Large authenticated requests are
+bounded and accepted only for the exact import schema; the regular request
+size limit remains in effect otherwise.
