@@ -95,6 +95,7 @@ const execFileAsync = promisify(execFile);
 
 let browser;
 let connectedBrowser;
+let exactAttachedScope;
 let page;
 let sessionStartedAt = null;
 let pageVisitCount = 0;
@@ -205,6 +206,9 @@ function getPolicy() {
     userDataDir: String(process.env.BROWSER_MCP_USER_DATA_DIR || getDefaultUserDataDir()).trim(),
     externalVisibleBrowser,
     externalVisibleChrome: externalVisibleBrowser,
+    exactVisibleAttach: process.platform === 'linux' && externalVisibleBrowser &&
+      Number(process.env.BROWSER_MCP_REMOTE_DEBUGGING_PORT || 9223) === 9224 &&
+      process.env.BROWSER_MCP_EXACT_TARGET_ATTACH === 'true',
     remoteDebuggingPort: Number(process.env.BROWSER_MCP_REMOTE_DEBUGGING_PORT || 9223),
     externalAttachTimeoutMs: Number(process.env.BROWSER_MCP_EXTERNAL_ATTACH_TIMEOUT_MS || 45000)
   };
@@ -223,6 +227,7 @@ async function closeSession() {
   if (connectedBrowser) {
     await connectedBrowser.close().catch(() => {});
     connectedBrowser = undefined;
+    exactAttachedScope = undefined;
     browser = undefined;
     page = undefined;
   }
@@ -690,6 +695,19 @@ async function ensurePage({ exactReattachTargetId } = {}) {
     throw revisionError('WEB_VISIBLE_SESSION_REQUIRED', 'Console-owned CDP attachment required; competing browser launch denied.');
   }
 
+  // Only a freshly admitted Console target can select an exact scoped connection.
+  // A target switch disconnects Playwright, never closes or navigates the browser.
+  if (policy.exactVisibleAttach) {
+    if (!guard?.ok || guard.cdp_ready !== true ||
+        !/^[a-f0-9]{32}$/i.test(guard.evidence?.targetId ?? '') ||
+        !/^\/devtools\/browser\/[a-zA-Z0-9-]{1,128}$/.test(guard.evidence?.browserInstance ?? ''))
+      throw revisionError('WEB_TARGET_STALE','Fresh exact Console target proof required.');
+    if (connectedBrowser && (exactAttachedScope?.targetId !== guard.evidence.targetId ||
+        exactAttachedScope?.browserInstance !== guard.evidence.browserInstance)) {
+      await connectedBrowser.close();
+      connectedBrowser=undefined;browser=undefined;page=undefined;exactAttachedScope=undefined;
+    }
+  }
   // CDP detach can leave a truthy but unusable Playwright context. Reattach only;
   // never launch, navigate or replay a user operation on the shared Edge profile.
   if (policy.externalVisibleChrome && connectedBrowser && !connectedBrowser.isConnected()) {
@@ -712,6 +730,7 @@ async function ensurePage({ exactReattachTargetId } = {}) {
       try {
         const externalRuntime = await connectExternalVisibleChrome(policy, userDataDir);
         connectedBrowser = externalRuntime.connectedBrowser;
+        exactAttachedScope = externalRuntime.exactTargetId ? {targetId:externalRuntime.exactTargetId,browserInstance:externalRuntime.browserInstance} : undefined;
         browser = externalRuntime.context;
         lastExternalAttachError = '';
       } catch (error) {
@@ -767,7 +786,7 @@ async function ensurePage({ exactReattachTargetId } = {}) {
     if (!selected) {
       // Only explicit bind may recover an exact target already admitted by the
       // native guard. Other operations must stop, never reattach and replay.
-      if (policy.externalVisibleChrome && exactReattachTargetId === verifiedTargetId) return null;
+      if (policy.externalVisibleChrome && !policy.exactVisibleAttach && exactReattachTargetId === verifiedTargetId) return null;
       throw revisionError('WEB_TARGET_STALE', 'Native-verified CDP target no longer belongs to the attached browser.');
     }
     if (!guard.preserveActiveTarget) page = selected;
@@ -793,6 +812,7 @@ async function connectExternalVisibleChrome(policy, _userDataDir) {
     endpoint: `http://127.0.0.1:${policy.remoteDebuggingPort}`,
     timeoutMs: policy.externalAttachTimeoutMs,
     expectedInstance: visibleRequest.getStore()?.evidence?.browserInstance,
+    ...(policy.exactVisibleAttach ? { exactTargetId: visibleRequest.getStore()?.evidence?.targetId } : {}),
     chromium,
   });
 }
