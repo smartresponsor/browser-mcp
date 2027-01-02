@@ -3,7 +3,7 @@
 const exactCdpTarget = /^[A-Fa-f0-9]{32}$/;
 
 export function isTargetedReadCapture(route, body) {
-  return ['/page-capture', '/page-capture-dom', '/page-capture-form'].includes(route)
+  return ['/page-capture', '/page-capture-dom', '/page-capture-form', '/page-viewport', '/page-element-inspect'].includes(route)
     && exactCdpTarget.test(body?.targetId ?? '');
 }
 

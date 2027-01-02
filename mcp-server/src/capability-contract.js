@@ -19,6 +19,9 @@ export const webCapabilityAliases = Object.freeze({
   'web.page.capture.dom': 'web.page_capture',
   'web.page.capture.form': 'web.page_capture',
   'web.page.wait': 'web.wait_for_ready',
+  'web.page.viewport': 'web.page_viewport',
+  'web.page.element.inspect': 'web.page_element_inspect',
+  'web.page.scroll': 'web.page_scroll',
   'web.page.click': 'web.click',
   'web.form.inspect': 'web.inspect',
   'web.form.extract': 'web.extract_form',
@@ -31,7 +34,7 @@ export const webCapabilityAliases = Object.freeze({
 
 export const webCapabilityContract = Object.freeze({
   schemaVersion: 2,
-  contractVersion: '2.1.0',
+  contractVersion: '2.2.0',
   owner: 'browser-mcp',
   boundary: Object.freeze({
     chatgptFacingConnector: 'console-mcp',
@@ -120,6 +123,9 @@ export const webCapabilityContract = Object.freeze({
     tool('web.wait_for_ready', '/wait-for-ready', 'read', {
       riskClass: 'observation', binding: 'required', timeoutClass: 'bounded-wait', postcondition: 'readiness-evidence'
     }),
+    tool('web.page_viewport', '/page-viewport', 'read', {riskClass:'observation',binding:'required',postcondition:'viewport-metrics'}),
+    tool('web.page_element_inspect', '/page-element-inspect', 'read', {riskClass:'observation',binding:'required',postcondition:'element-geometry'}),
+    tool('web.page_scroll', '/page-scroll', 'write', {riskClass:'reversible-ui',binding:'required',replayPolicy:'non-idempotent',postcondition:'scroll-movement-or-boundary'}),
     tool('web.click', '/click', 'write', {
       riskClass: 'reversible-ui', binding: 'required', replayPolicy: 'non-idempotent',
       executionCorrelation: 'console-owned-optional', postcondition: 'transition-observed-or-explicitly-unverified'
