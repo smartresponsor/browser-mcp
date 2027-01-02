@@ -41,7 +41,7 @@ export function verifiedClickTransition(before, after) {
   const stateChanged = Boolean(before.controlState && after.controlState &&
     JSON.stringify(before.controlState) !== JSON.stringify(after.controlState));
   // A generic revision change is not action-specific evidence.
-  return urlChanged || stateChanged;
+  return urlChanged || stateChanged || verifiedModalStep(before,after);
 }
 
 export function attemptedActionFailure(kind, correlation) {
@@ -53,4 +53,45 @@ export function attemptedActionFailure(kind, correlation) {
     correlation, evidence: { kind: 'post-action-observation-unavailable' },
     recommendedAction: 'Reconcile the existing external outcome. Do not automatically repeat the action.'
   };
+}
+
+// Observe only a named dialog's unique semantic progress indicator. This
+// function executes in the target document; never returns form values or text.
+export function modalStepObservation(value) {
+  const element=value?.nodeType===1?value:null;
+  const anchor=value?.anchor??null;
+  const doc=element?.ownerDocument??document;
+  const visible=n=>{const s=getComputedStyle(n),b=n.getBoundingClientRect();return n.isConnected&&s.display!=='none'&&s.visibility==='visible'&&b.width>0&&b.height>0;};
+  const dialogs=[...doc.querySelectorAll('dialog,[role="dialog"]')].filter(visible);
+  if(dialogs.length!==1)return null;
+  const dialog=dialogs[0];
+  const key=dialog.id?'id:'+dialog.id:dialog.getAttribute('aria-labelledby')?'labelledby:'+dialog.getAttribute('aria-labelledby'):null;
+  if(!key||key.length>200||(anchor&&key!==anchor))return null;
+  let direction=null;
+  if(element){
+    const control=element.closest('button,[role="button"]');
+    if(!control||!dialog.contains(control)||!visible(control)||control.disabled===true||control.getAttribute('aria-disabled')==='true'||control.type==='submit')return null;
+    const label=(control.getAttribute('aria-label')||control.innerText||'').replace(/\s+/g,' ').trim();
+    if(/^(Next|Continue)$/i.test(label))direction='forward';
+    else if(/^Back$/i.test(label))direction='back';
+    else return null;
+  }
+  const bars=[...dialog.querySelectorAll('progress,[role="progressbar"]')].filter(visible);
+  if(bars.length!==1)return null;
+  const bar=bars[0],native=bar.tagName==='PROGRESS';
+  const labelled=bar.getAttribute('aria-labelledby')?.split(/\s+/).map(id=>doc.getElementById(id)?.textContent??'').join(' ')||'';
+  const semantic=(bar.getAttribute('aria-label')||labelled).replace(/\s+/g,' ').trim();
+  if(!semantic||/upload|download|loading|sync|processing/i.test(semantic)||!/(?:step|complet(?:e|ion)|application progress)/i.test(semantic))return null;
+  const progressKind=/step/i.test(semantic)?'step':'completion';
+  const raw=[native?'0':bar.getAttribute('aria-valuemin'),native?bar.getAttribute('max'):bar.getAttribute('aria-valuemax'),native?bar.getAttribute('value'):bar.getAttribute('aria-valuenow')];
+  if(raw.some(x=>typeof x!=='string'||!/^\d+(?:\.\d+)?$/.test(x)))return null;
+  const [min,max,now]=raw.map(Number);
+  if(![min,max,now].every(Number.isFinite)||min>=max||now<min||now>max)return null;
+  return {anchor:key,progressKind,min,max,now,...(direction?{direction}:{})};
+}
+export function verifiedModalStep(before,after){
+  const a=before?.modalStep,b=after?.modalStep;
+  if(!a||!b||!a.anchor||a.anchor!==b.anchor||!a.progressKind||a.progressKind!==b.progressKind||a.min!==b.min||a.max!==b.max||
+     ![a.min,a.max,a.now,b.now].every(Number.isFinite)||a.min>=a.max||a.now<a.min||a.now>a.max||b.now<a.min||b.now>a.max)return false;
+  return a.direction==='forward'?b.now>a.now:a.direction==='back'?b.now<a.now:false;
 }
