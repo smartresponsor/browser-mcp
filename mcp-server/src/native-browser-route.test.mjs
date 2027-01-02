@@ -11,7 +11,7 @@ await s.connect(a);await c.connect(b);
 try{
  const names=(await c.listTools()).tools.map(t=>t.name);
  const defs=createWebCoreDomainToolDefinitions();
- assert.equal(names.length,20);for(const d of defs)assert.ok(names.includes(d.canonicalName));
+ assert.equal(names.length,23);for(const d of defs)assert.ok(names.includes(d.canonicalName));
  const r=await c.callTool({name:'web.form.fill',arguments:{nodeId:'outreach',approved:false,approvalText:'',fields:[]}});
  assert.equal(r.structuredContent.status,'BROWSER_NATIVE_NODE_DENIED');assert.equal(calls.length,0);
  const rr=await c.callTool({name:'web.form.fill',arguments:{nodeId:'career',approved:false,approvalText:'',fields:[]}});
@@ -19,6 +19,23 @@ try{
  assert.deepEqual(calls[0],{name:'write.web.form.fill',args:{nodeId:'career',browserSession:'visible',approved:false,approvalText:'',fields:[]}});
  const wrong=await c.callTool({name:'web.form.fill',arguments:{nodeId:'career',browserSession:'isolated',approved:false,approvalText:'',fields:[]}});
  assert.equal(wrong.isError,true);assert.equal(calls.length,1);
+ const viewport={nodeId:'career',targetId:'a'.repeat(32)};
+ const scroll={nodeId:'career',expectedTargetId:'a'.repeat(32),expectedPageRevision:'b'.repeat(64),expectedFormRevision:'c'.repeat(64),direction:'down',amount:200};
+ for(const [name,args,atomic] of [
+  ['web.page.viewport',viewport,'read_.web.page.viewport'],
+  ['web.page.element.inspect',{...viewport,selector:'#x'},'read_.web.page.element.inspect'],
+  ['web.page.scroll',scroll,'write.web.page.scroll']]){
+   const result=await c.callTool({name,arguments:args});
+   assert.equal(result.structuredContent.status,'WEB_APPROVAL_REQUIRED');
+   assert.deepEqual(calls.at(-1),{name:atomic,args:{...args,browserSession:'visible'}});
+ }
+ const count=calls.length;
+ const malformed=await c.callTool({name:'web.page.scroll',arguments:{...scroll,expectedPageRevision:undefined}});
+ assert.equal(malformed.isError,true);
+ const cross=await c.callTool({name:'web.page.scroll',arguments:{...scroll,nodeId:'outreach'}});
+ assert.equal(cross.structuredContent.status,'BROWSER_NATIVE_NODE_DENIED');
+ assert.equal(calls.length,count);
+
 }finally{await c.close();await s.close();}
 const loop=createDomainServer(site,connector,'loop-fixture'),[la,lb]=InMemoryTransport.createLinkedPair(),lc=new Client({name:'test-loop',version:'1'});
 await loop.connect(la);await lc.connect(lb);

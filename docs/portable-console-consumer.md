@@ -106,3 +106,17 @@ also install `loopFixtureCredentialFile` in the protected site. This enables
 only the local `/mcp/loop-fixture` route, with independent token and distinct
 MCP identity, restricted to the same configured fixture node. The ordinary
 external ingress and Console atomic tokens are rejected on that route.
+
+### Viewport and element atomics (Web contract 2.2.0)
+
+The existing external projection derives three new tools from the exact
+Console contract: web.page.viewport, web.page.element.inspect, web.page.scroll.
+The read tools preserve the shared active page. Scroll is bounded, revision
+and target bound, and reports movement or boundary without replay. The
+element tool identifies a blocked center hit without removing overlays or
+clicking. The native worker implements the scoped DOM primitives only;
+no new direct mutation facade or browser launch is introduced.
+The existing semantic form-fill receipt supports checkbox/radio/select as
+one-field mutations with postcondition verification. The consumer rejects
+an old/mismatched native Console catalog rather than silently calling
+a different implementation.

@@ -13,7 +13,7 @@ const routeEnd = source.indexOf("\napp.post('/wait-for-ready'",routeStart);
 assert.ok(routeStart >= 0 && routeEnd > routeStart);
 const register = new Function('app','guardedPost','visibleRequest','getPolicy','process','ensurePage',
   'capturePageArtifact','getPageTargetId','withExactDomCaptureRecovery','inspectVisibleTarget',
-  'chromium','revisionError','sendWebError','AbortSignal',source.slice(routeStart,routeEnd));
+  'chromium','revisionError','sendWebError','AbortSignal','collectLegacyFrameDom','boundedInlineScreenshot',source.slice(routeStart,routeEnd));
 
 async function fixture({initialError=closed(),proof={ok:true,cdp_ready:true,evidence:anchor},
   candidates=[targetId],freshError,platform='win32',external=true,
@@ -39,7 +39,7 @@ async function fixture({initialError=closed(),proof={ok:true,cdp_ready:true,evid
     };}},
     (code,message)=>Object.assign(new Error(message),{webStatus:code}),
     (_res,error,status)=>{response={ok:false,status:error.webStatus??status,message:error.message};},
-    {timeout:ms=>({timeout:ms})});
+    {timeout:ms=>({timeout:ms})},()=>({links:[]}),async()=>null);
   await handler({path:route,body:request},{json(value){response=value;}});
   return {response,events};
 }

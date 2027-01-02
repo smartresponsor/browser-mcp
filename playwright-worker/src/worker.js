@@ -53,6 +53,7 @@ import {
   parseList
 } from './browser-policy.js';
 import { settleClickTransition } from './click-transition-settle.js';
+import { parseScrollRequest, observeViewport, inspectElementGeometry } from './viewport-atomics.js';
 import { collectLegacyFrameDom, uniqueNestedNavigation, boundedInlineScreenshot } from './legacy-frame-dom.js';
 import { isIdracLaunch, observeIdracKvmLaunch, recentKvmDiagnostic, inspectExactKvmViewer } from './idrac-kvm-observation.js';
 import { normalizeSubmitControl, bindSubmitControl, assertSubmitControl } from './submit-control.js';
@@ -2054,7 +2055,7 @@ const visibleRequest = new AsyncLocalStorage();
 let visibleOperationInFlight = false;
 let boundVisibleRuntime;
 // Execute delegated calls under the same Console-owned kernel lease.
-const guardedRoutes = new Set(['/connector-sync-execute','/browser-bind','/open','/open-job','/chatgpt-snapshot','/page-capture','/page-capture-dom','/page-capture-form','/wait-for-ready','/inspect','/extract-form','/propose','/fill-after-approval','/upload-artifact','/click','/review-before-submit','/submit-after-approval']);
+const guardedRoutes = new Set(['/connector-sync-execute','/browser-bind','/open','/open-job','/chatgpt-snapshot','/page-capture','/page-capture-dom','/page-capture-form','/wait-for-ready','/page-viewport','/page-element-inspect','/page-scroll','/inspect','/extract-form','/propose','/fill-after-approval','/upload-artifact','/click','/review-before-submit','/submit-after-approval']);
 const leaseRequired = () => process.platform === 'linux' && getPolicy().remoteDebuggingPort === 9223 && process.env.CONSOLE_MCP_VISIBLE_OS_LEASES === 'required';
 const diagnosticRoutes = new Set(['/browser-status', '/health-full', '/shared-browser-status', '/connector-sync-plan', '/browser-cdp-targets', '/browser-cdp-attach-admission', '/browser-targets', '/browser-cdp-verify-chatgpt-home', '/browser-cdp-cleanup-plan-chatgpt-home', '/action-evidence-status']);
 app.use(async (req, res, next) => {
@@ -2116,7 +2117,7 @@ app.use(async (req, res, next) => {
       if (!delegatedAdmission.ok) return res.status(409).json({ok:false,status:delegatedAdmission.reason,mutation_attempted:false,automatic_retry_allowed:false});
       lease = delegatedAdmission.lease;
     }
-    const background = port === 9224 && ['/page-capture', '/page-capture-dom', '/page-capture-form'].includes(req.path);
+    const background = port === 9224 && ['/page-capture', '/page-capture-dom', '/page-capture-form', '/page-viewport', '/page-element-inspect'].includes(req.path);
     const preserveActiveTarget = isTargetedReadCapture(req.path, req.body);
     const isolatedDomRead = delegated && port === 9223 && preserveActiveTarget &&
       req.body?.screenshot !== true &&
@@ -2615,6 +2616,43 @@ app.post('/wait-for-ready', guardedPost(async (req, res) => {
   }
 }));
 
+app.post(['/page-viewport','/page-element-inspect'], guardedPost(async (req,res)=>{
+  try {
+    const id=req.body?.targetId, selector=req.body?.selector;
+    const guard=visibleRequest.getStore();
+    if (!/^[a-f0-9]{32}$/i.test(id??'') || guard?.evidence?.targetId!==id ||
+        (selector!==undefined&&(typeof selector!=='string'||!selector.trim()||selector.length>500)) ||
+        (req.path==='/page-element-inspect'&&selector===undefined))
+      throw revisionError('WEB_TARGET_STALE','Exact read target and bounded CSS selector required.');
+    const target=await ensurePage();
+    const before=await captureBoundAction(target,{allowConsentInspection:true});
+    if (before.targetId!==id) throw revisionError('WEB_TARGET_STALE','Exact read target changed.');
+    const observed=await target.evaluate(req.path==='/page-viewport'?observeViewport:inspectElementGeometry,{selector});
+    if (target.isClosed()||await getPageTargetId(target)!==id||target.url()!==before.url)
+      throw revisionError('WEB_TARGET_STALE','Exact read target changed.');
+    res.json({...observed,targetId:id,pageRevision:before.pageRevision,formRevision:before.formRevision,automatic_retry_allowed:false});
+  } catch(error){sendWebError(res,error,'WEB_ELEMENT_OBSERVATION_FAILED');}
+}));
+app.post('/page-scroll', guardedPost(async (req,res)=>{
+  let attempted=false;
+  try {
+    const request=parseScrollRequest(req.body), guard=visibleRequest.getStore();
+    if(!request)throw revisionError('WEB_SCROLL_ARGUMENTS_INVALID','A bounded direction and exact target/page/form revisions are required.');
+    if(guard?.evidence?.targetId!==req.body.expectedTargetId)throw revisionError('WEB_TARGET_STALE','Exact scroll target not admitted.');
+    const target=await ensurePage();
+    const before=await captureBoundAction(target);
+    assertExpectedRevisions(expectedRevisionsFromBody(req.body),before);
+    attempted=true; guard.actionAttempted=true;
+    const observed=await target.evaluate(observeViewport,request);
+    const after=await captureBoundAction(target);
+    requireActionIdentity(before,after);
+    if(before.url!==after.url)throw revisionError('WEB_TARGET_STALE','Scroll changed the page identity; inspect before any further action.');
+    res.json({...observed,targetId:after.targetId,pageRevision:after.pageRevision,formRevision:after.formRevision,automatic_retry_allowed:false});
+  }catch(error){
+    if(attempted)res.status(409).json({ok:false,status:'WEB_SCROLL_POSTCONDITION_UNVERIFIED',cause:typeof error?.webStatus==='string'?error.webStatus:'WEB_SCROLL_FAILED',mutation_attempted:true,outcome_unknown:true,automatic_retry_allowed:false});
+    else sendWebError(res,error,'WEB_SCROLL_FAILED');
+  }
+}));
 app.post('/inspect', guardedPost(async (_req, res) => {
   try {
     const target = await ensurePage();
