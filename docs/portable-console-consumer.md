@@ -120,3 +120,18 @@ The existing semantic form-fill receipt supports checkbox/radio/select as
 one-field mutations with postcondition verification. The consumer rejects
 an old/mismatched native Console catalog rather than silently calling
 a different implementation.
+
+### Optional-cookie rejection parity
+
+Console issue #331 already admitted the explicit reject-optional cookie
+operation in write.web.page.click. Its earlier Console-local worker also
+contained the executable route; the paired Browser repository worker was
+missing that route. The deployed worker now ports that implementation:
+exact approved URL, target and both revisions; a uniquely labelled native
+button in a recognized cookie-only context; a fresh competing-boundary
+check; one action with evidence; dismissal and same-target/same-URL
+postcondition. Accept-all, generic buttons, selectors, hidden/disabled or
+ambiguous controls, and authentication/CAPTCHA/MFA competition remain denied.
+No new catalog entry, facade transport or browser ownership is introduced.
+The external Browser consumer continues projecting the existing explicit
+Console command with cookieConsentAction=reject_optional.
