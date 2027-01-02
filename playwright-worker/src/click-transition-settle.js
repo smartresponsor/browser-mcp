@@ -19,7 +19,7 @@ export async function settleClickTransition({
   verifyTransition = (_before, _after, transition) => Object.values(transition).some(Boolean)
 }) {
   const startedAt = performance.now();
-  const deadline = startedAt + Math.min(3000, Math.max(0, Number.isFinite(timeoutMs) ? timeoutMs : 1500));
+  const deadline = startedAt + Math.min(8000, Math.max(0, Number.isFinite(timeoutMs) ? timeoutMs : 1500));
   let after = initialAfter;
   if (requireIdentity) requireActionIdentity(before, after);
   let transition = transitionBetween(before, after);
