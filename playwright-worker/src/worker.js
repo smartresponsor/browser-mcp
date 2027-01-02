@@ -1,5 +1,6 @@
 import { summarizeAttachInventory } from './attach-target-policy.js';
 import { findExactAttachedPage, readExactPageTargetId } from './exact-target-lookup.js';
+import { attachSharedBrowser } from './shared-cdp-attach.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 
@@ -732,7 +733,7 @@ async function ensurePage({ exactReattachTargetId } = {}) {
       } catch (error) {
         connectedBrowser = undefined;
         lastExternalAttachError = normalizeError(error);
-        throw new Error(`Shared browser CDP attach failed. ${lastExternalAttachError}`);
+        throw error;
       }
     }
 
@@ -803,47 +804,13 @@ async function ensurePage({ exactReattachTargetId } = {}) {
   return page;
 }
 
-async function connectToExistingCdpEndpoint(endpoint, timeoutMs = 15000) {
-  let connectEndpoint = endpoint;
-  try {
-    const versionResponse = await fetch(`${endpoint.replace(/\/$/, '')}/json/version`, {
-      signal: AbortSignal.timeout(Math.max(250, timeoutMs))
-    });
-    const version = await versionResponse.json();
-    if (typeof version.webSocketDebuggerUrl === 'string' && version.webSocketDebuggerUrl.trim()) {
-      connectEndpoint = version.webSocketDebuggerUrl.trim();
-    }
-  } catch (_error) {
-    connectEndpoint = endpoint;
-  }
-
-  const cdpBrowser = await chromium.connectOverCDP(connectEndpoint, { timeout: Math.max(250, timeoutMs) });
-  const context = cdpBrowser.contexts()[0];
-  if (!context) { await cdpBrowser.close(); throw new Error('Console-owned browser context is unavailable'); }
-  if (process.platform === 'linux') {
-    // Bound actionability failures below the Console bridge's 20s deadline.
-    context.setDefaultTimeout(10000);
-    context.setDefaultNavigationTimeout(10000);
-    // Legacy Playwright CDP attach overrides Edge's persisted download folder.
-    const downloadSession = await cdpBrowser.newBrowserCDPSession();
-    await downloadSession.send('Browser.setDownloadBehavior', { behavior: 'default' });
-    await downloadSession.detach();
-  }
-  return { connectedBrowser: cdpBrowser, context };
-}
-
 async function connectExternalVisibleChrome(policy, _userDataDir) {
-  const endpoint = `http://127.0.0.1:${policy.remoteDebuggingPort}`;
-  const timeoutMs = Number.isFinite(policy.externalAttachTimeoutMs) ? policy.externalAttachTimeoutMs : 15000;
-  try {
-    return await connectToExistingCdpEndpoint(endpoint, timeoutMs);
-  } catch (error) {
-    throw revisionError('WEB_CDP_ATTACH_TIMEOUT', 'Unable to attach to the shared browser within the bounded deadline.', {
-      endpoint: `127.0.0.1:${policy.remoteDebuggingPort}`,
-      timeoutMs,
-      observed: normalizeError(error).slice(0, 300),
-    });
-  }
+  return attachSharedBrowser({
+    endpoint: `http://127.0.0.1:${policy.remoteDebuggingPort}`,
+    timeoutMs: policy.externalAttachTimeoutMs,
+    expectedInstance: visibleRequest.getStore()?.evidence?.browserInstance,
+    chromium,
+  });
 }
 
 async function fileExists(filePath) {
