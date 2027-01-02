@@ -25,6 +25,8 @@ const nodeId=z.string().regex(/^[a-zA-Z0-9._-]{1,80}$/).optional();
 const fixtureAtomic='write.web.node.fixture.action';
 const nativeDefinitions=createWebCoreDomainToolDefinitions();
 const nativeConsoleNames=nativeDefinitions.map(d=>d.consoleName);
+const ARTIFACT_IMPORT='write.web.artifact.import';
+const artifactInput=z.object({nodeId:z.string().regex(/^[a-zA-Z0-9._-]{1,80}$/),approved:z.literal(true),approvalText:z.literal('IMPORT'),filename:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.pdf$/i),encoded:z.string().min(1).max(8*1024*1024),expectedSha256:z.string().regex(/^[a-f0-9]{64}$/i)}).strict();
 const nativeNodesValid=v=>Array.isArray(v)&&v.length>0&&v.length<=32&&new Set(v).size===v.length&&v.every(x=>typeof x==='string'&&/^[a-zA-Z0-9._-]{1,80}$/.test(x));
 const record=x=>x&&typeof x==='object'&&!Array.isArray(x);
 const tokenPattern=/^[a-f0-9]{64}$/;
@@ -74,6 +76,7 @@ function decode(result){
  if(result?.isError){
   // Preserve typed denial identity without treating it as a successful capture.
   if(result.structuredContent?.native_console===true&&result.structuredContent.ok===false)return result.structuredContent;
+  if(result.structuredContent?.ok===false&&result.structuredContent?.automatic_retry_allowed===false&&result.structuredContent?.mutation_attempted===false&&typeof result.structuredContent?.node_id==='string'&&/ARTIFACT/.test(String(result.structuredContent?.status)))return result.structuredContent;
   const status=result.structuredContent?.status;
   const node=result.structuredContent?.node_id;
   const d=result.structuredContent;
@@ -94,7 +97,8 @@ export async function connectConsole(endpoint,token,fixtureTest=false,native=fal
   await c.connect(transport,{timeout:10000});
   if(c.getServerVersion()?.name!=='console-browser-consumer')refusal('BROWSER_CONSOLE_IDENTITY_MISMATCH');
   const catalog=(await c.listTools({}, {timeout:10000})).tools;
-  const expected=[...new Set([...consoleAtomicReads,...(fixtureTest?[fixtureAtomic]:[]),...(native?nativeConsoleNames:[])])];
+  const artifact=native&&catalog.some(t=>t.name===ARTIFACT_IMPORT);
+  const expected=[...new Set([...consoleAtomicReads,...(fixtureTest?[fixtureAtomic]:[]),...(native?nativeConsoleNames:[]),...(artifact?[ARTIFACT_IMPORT]:[])])];
   if(catalog.length!==expected.length||new Set(catalog.map(t=>t.name)).size!==expected.length||
     catalog.some(t=>!expected.includes(t.name)||t.annotations?.readOnlyHint!==t.name.startsWith('read_.')||/definitions could not be loaded/i.test(t.description||'')))
     refusal('BROWSER_CONSOLE_CONTRACT_MISMATCH');
@@ -104,7 +108,7 @@ export async function connectConsole(endpoint,token,fixtureTest=false,native=fal
   };
   const health=await invoke('read_.system.console.health',{});
   if(health.ok!==true||!Number.isInteger(health.pid)||health.pid<=0)refusal('BROWSER_CONSOLE_HEALTH_UNVERIFIED');
-  return {invoke,health,close:()=>c.close()};
+  return {invoke,health,artifactImport:artifact,close:()=>c.close()};
  }catch(e){await c.close().catch(()=>{});throw e;}
 }
 const text=value=>({structuredContent:value,content:[{type:'text',text:JSON.stringify(value)}]});
@@ -122,7 +126,7 @@ export function createDomainServer(site,connector=connectConsole,role='external'
   const backend=await c.invoke('read_.web.browser.status',{timeoutMs:2000,...(input.nodeId?{nodeId:input.nodeId}:{})});
   if(input.nodeId&&backend.node_id!==input.nodeId)return {ok:false,status:'BROWSER_NODE_IDENTITY_UNVERIFIED',mutation_authorized:false};
   return {ok:true,status:'BROWSER_DOMAIN_CONSUMER_READY',site_id:site.siteId,hostname:site.hostname,pid:process.pid,
-    console_pid:c.health.pid,console_tool_count:new Set([...consoleAtomicReads,...(site.fixtureTestNode?[fixtureAtomic]:[]),...(site.nativeNodes?.length?nativeConsoleNames:[])]).size,console_module_dependency:false,fixture_test_authorized:site.fixtureTestNode!==undefined&&input.nodeId===site.fixtureTestNode&&backend.ok===true,
+    console_pid:c.health.pid,console_tool_count:new Set([...consoleAtomicReads,...(site.fixtureTestNode?[fixtureAtomic]:[]),...(site.nativeNodes?.length?nativeConsoleNames:[]),...(c.artifactImport?[ARTIFACT_IMPORT]:[])]).size,artifact_import_router_available:c.artifactImport===true,console_module_dependency:false,fixture_test_authorized:site.fixtureTestNode!==undefined&&input.nodeId===site.fixtureTestNode&&backend.ok===true,
     mutation_authorized:role==='external'&&site.nativeNodes?.includes(input.nodeId)===true&&backend.native_console_ready===true&&backend.ok===true,browser_backend:{ok:backend.ok===true,status:typeof backend.status==='string'?backend.status:'UNKNOWN',...(input.nodeId?{node_id:input.nodeId}:{}),...(Number.isInteger(backend.page_target_count)?{page_target_count:backend.page_target_count}:{}),visibility_verified:backend.visibility_verified===true,user_interaction_ready:backend.user_interaction_ready===true}};
  }));
  mcp.registerTool('read_.browser.domain.inspect',{description:'Inspect one exact target with Console-owned revision-bound DOM and semantic form capture; never changes the target.',inputSchema:z.object({targetId,browserSession:z.enum(['isolated','visible']),nodeId}).strict(),annotations:{readOnlyHint:true}},input=>use(async c=>{
@@ -165,6 +169,19 @@ export function createDomainServer(site,connector=connectConsole,role='external'
    finally{await c?.close().catch(()=>{});}
   });
  }
+ if(role==='external'&&site.nativeNodes?.length)mcp.registerTool('web.artifact.import',{description:'Import explicitly approved SHA256 PDF into the selected native Console upload root; never uploads or submits a form.',inputSchema:artifactInput,annotations:{readOnlyHint:false,idempotentHint:false}},async input=>{
+   const denied=(status,attempted=false)=>text({ok:false,status,node_id:input.nodeId,mutation_attempted:attempted,outcome_unknown:attempted,automatic_retry_allowed:false});
+   if(!site.nativeNodes.includes(input.nodeId))return denied('BROWSER_NATIVE_NODE_DENIED');
+   let c,dispatched=false;try{
+    c=await connector(site.consoleEndpoint,site.consoleToken,Boolean(site.fixtureTestNode),true);
+    if(c.artifactImport!==true)return denied('BROWSER_NATIVE_ARTIFACT_IMPORT_NOT_CONFIGURED');
+    dispatched=true;const v=await c.invoke(ARTIFACT_IMPORT,input);
+    if(v.node_id!==input.nodeId||typeof v.ok!=='boolean'||v.automatic_retry_allowed!==false)return denied('BROWSER_NATIVE_ARTIFACT_OUTCOME_UNVERIFIED',true);
+    if(v.ok&&(v.native_console!==true||v.status!=='WEB_ARTIFACT_IMPORTED'||v.sha256!==input.expectedSha256.toLowerCase()||v.mime!=='application/pdf'||typeof v.artifactRef!=='string'))return denied('BROWSER_NATIVE_ARTIFACT_OUTCOME_UNVERIFIED',true);
+    return text(v);
+   }catch{return denied(dispatched?'BROWSER_NATIVE_ARTIFACT_OUTCOME_UNVERIFIED':'BROWSER_CONSOLE_UNAVAILABLE',dispatched);}
+   finally{await c?.close().catch(()=>{});}
+  });
  if(site.fixtureTestNode)mcp.registerTool('write.browser.domain.fixture.step',{description:'Perform an explicitly confirmed local qualification-fixture step on the configured node only; no external submission.',inputSchema:z.object({nodeId:z.string().regex(/^[a-zA-Z0-9._-]{1,80}$/),targetId,expectedPageRevision:z.string().regex(/^[a-f0-9]{64}$/),expectedFormRevision:z.string().regex(/^[a-f0-9]{64}$/),operationId:z.string().uuid(),step:z.enum(['fill','preview','submit']),confirmTestAction:z.literal(true)}).strict(),annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false}},async input=>{
   if(input.nodeId!==site.fixtureTestNode)return text({ok:false,status:'BROWSER_FIXTURE_NODE_DENIED',mutation_attempted:false,automatic_retry_allowed:false});
   let c,dispatched=false;
@@ -189,7 +206,7 @@ export function createHttp(site){
   if(req.method!=='POST')return send(405,{error:'POST_REQUIRED'});
   const auth=req.headers.authorization,token=role==='loop-fixture'?site.loopFixtureToken:site.ingressToken;
   if(typeof auth!=='string'||!/^Bearer [a-f0-9]{64}$/.test(auth)||!timingSafeEqual(Buffer.from(auth.slice(7)),Buffer.from(token)))return send(401,{error:'AUTHENTICATION_REQUIRED'});
-  let body;try{const chunks=[];let size=0;for await(const c of req){size+=c.length;if(size>65536)return send(413,{error:'BODY_LIMIT'});chunks.push(c);}body=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!record(body))return send(400,{error:'BAD_REQUEST'});}catch{return send(400,{error:'BAD_REQUEST'});}
+  let body;try{const chunks=[];let size=0;for await(const c of req){size+=c.length;if(size>8*1024*1024+4096)return send(413,{error:'BODY_LIMIT'});chunks.push(c);}body=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!record(body))return send(400,{error:'BAD_REQUEST'});if(size>65536&&!(role==='external'&&site.nativeNodes?.length&&body.method==='tools/call'&&body.params?.name==='web.artifact.import'&&artifactInput.safeParse(body.params.arguments).success))return send(413,{error:'BODY_LIMIT'});}catch{return send(400,{error:'BAD_REQUEST'});}
   const mcp=createDomainServer(site,connectConsole,role),t=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
   res.once('close',()=>{void t.close().catch(()=>{});void mcp.close().catch(()=>{});});
   try{await mcp.connect(t);await t.handleRequest(req,res,body);}catch{if(!res.headersSent)send(500,{error:'BROWSER_PROTOCOL_ERROR'});else res.destroy();}
