@@ -53,6 +53,7 @@ import {
   parseList
 } from './browser-policy.js';
 import { settleClickTransition } from './click-transition-settle.js';
+import { assertCookieAuthorization, bindCookieRejectControl } from './cookie-consent.js';
 import { parseScrollRequest, observeViewport, inspectElementGeometry } from './viewport-atomics.js';
 import { collectLegacyFrameDom, uniqueNestedNavigation, boundedInlineScreenshot } from './legacy-frame-dom.js';
 import { isIdracLaunch, observeIdracKvmLaunch, recentKvmDiagnostic, inspectExactKvmViewer } from './idrac-kvm-observation.js';
@@ -554,7 +555,7 @@ function describeJobProfile(targetUrl) {
   };
 }
 
-async function ensureNotChallenge(target, { allowLoginInspection = false, allowCaptchaServiceErrorInspection = false, allowConsentInspection = false } = {}) {
+async function ensureNotChallenge(target, { allowLoginInspection = false, allowCaptchaServiceErrorInspection = false, allowConsentInspection = false, consentMutation = false } = {}) {
   const boundaryTargetId = await getPageTargetId(target);
   const boundaryUrl = target.url();
   const snapshot = await target.evaluate(() => {
@@ -646,6 +647,18 @@ async function ensureNotChallenge(target, { allowLoginInspection = false, allowC
       type: 'captcha',
       requestedAction: 'Complete the visible human-verification challenge manually in the bound browser target.'
     };
+  }
+  if (consentMutation) {
+    const competing = classifyHumanBoundary({ text: snapshot.text, url: target.url(),
+      hasPasswordField: snapshot.hasPasswordField, hasCredentialIdentifierField: snapshot.hasCredentialIdentifierField,
+      consentText: '', alertDialogText: snapshot.alertDialogText });
+    if (boundary?.type !== 'consent_required' || competing || snapshot.hasVisibleChallengeWidget) {
+      throw revisionError(competing ? humanBoundaryErrorCode(competing) : 'WEB_COOKIE_ACTION_REQUIRED',
+        'Optional-cookie rejection cannot proceed without a unique consent-only boundary.');
+    }
+    if (!/^[a-fA-F0-9]{32}$/.test(boundaryTargetId) || await getPageTargetId(target) !== boundaryTargetId || target.isClosed() || target.url() !== boundaryUrl)
+      throw revisionError('WEB_BOUNDARY_REINSPECTION_REQUIRED', 'Cookie boundary identity changed.');
+    return;
   }
   const safeReadOnlyServiceInspection = canInspectCaptchaServiceError({
     boundary,
@@ -2055,7 +2068,7 @@ const visibleRequest = new AsyncLocalStorage();
 let visibleOperationInFlight = false;
 let boundVisibleRuntime;
 // Execute delegated calls under the same Console-owned kernel lease.
-const guardedRoutes = new Set(['/connector-sync-execute','/browser-bind','/open','/open-job','/chatgpt-snapshot','/page-capture','/page-capture-dom','/page-capture-form','/wait-for-ready','/page-viewport','/page-element-inspect','/page-scroll','/inspect','/extract-form','/propose','/fill-after-approval','/upload-artifact','/click','/review-before-submit','/submit-after-approval']);
+const guardedRoutes = new Set(['/connector-sync-execute','/browser-bind','/open','/open-job','/chatgpt-snapshot','/page-capture','/page-capture-dom','/page-capture-form','/wait-for-ready','/page-viewport','/page-element-inspect','/page-scroll','/inspect','/extract-form','/propose','/fill-after-approval','/upload-artifact','/click','/cookie-reject-optional','/review-before-submit','/submit-after-approval']);
 const leaseRequired = () => process.platform === 'linux' && getPolicy().remoteDebuggingPort === 9223 && process.env.CONSOLE_MCP_VISIBLE_OS_LEASES === 'required';
 const diagnosticRoutes = new Set(['/browser-status', '/health-full', '/shared-browser-status', '/connector-sync-plan', '/browser-cdp-targets', '/browser-cdp-attach-admission', '/browser-targets', '/browser-cdp-verify-chatgpt-home', '/browser-cdp-cleanup-plan-chatgpt-home', '/action-evidence-status']);
 app.use(async (req, res, next) => {
@@ -2895,6 +2908,48 @@ app.post('/upload-artifact', guardedPost(async (req, res) => {
   } catch (error) {
     sendWebError(res, error, 'WEB_UPLOAD_FAILED', correlation);
   }
+}));
+
+app.post('/cookie-reject-optional', guardedPost(async (req, res) => {
+  const correlation = normalizeExecutionCorrelation(req.body);
+  let control;
+  let actionAttempted = false;
+  try {
+    assertCookieAuthorization(req.body);
+    const guard = visibleRequest.getStore();
+    if (guard?.evidence?.targetId !== req.body.expectedTargetId) throw revisionError('WEB_TARGET_STALE', 'Exact cookie target not admitted.');
+    const target = await ensurePage();
+    await ensureNotChallenge(target, { consentMutation: true });
+    const before = await captureBoundAction(target, { allowConsentInspection: true });
+    assertExpectedRevisions(expectedRevisionsFromBody(req.body), before);
+    if (before.url !== req.body.expectedUrl) throw revisionError('WEB_TARGET_STALE', 'Cookie consent URL changed.');
+    control = await bindCookieRejectControl(target);
+    const state = visibleRequest.getStore();
+    state.actionEvidence = await beginActionEvidence({ root: getPolicy().approvalReceiptRoot, kind: 'click', before,
+      binding: { cookieConsentAction: 'reject_optional', label: control.label, url: before.url },
+      correlation, actionId: req.body?.actionEvidenceId });
+    const fresh = await captureBoundAction(target, { allowConsentInspection: true });
+    requireActionIdentity(before, fresh);
+    assertExpectedRevisions(expectedRevisionsFromBody(req.body), fresh);
+    if (fresh.url !== before.url) throw revisionError('WEB_TARGET_STALE', 'Cookie consent URL changed.');
+    await ensureNotChallenge(target, { consentMutation: true });
+    await control.revalidate();
+    state.actionAttempted = true;
+    actionAttempted = true;
+    await control.click();
+    await control.verifyDismissed();
+    const after = await captureBoundAction(target);
+    requireActionIdentity(before, after);
+    if (after.url !== before.url) throw revisionError('WEB_TARGET_STALE', 'Cookie action navigated unexpectedly.');
+    res.json({ ok: true, status: 'WEB_COOKIE_OPTIONAL_REJECTED', verified: true, retrySafe: false,
+      automatic_retry_allowed: false, correlation, cookieConsentAction: 'reject_optional',
+      targetId: after.targetId, pageRevision: after.pageRevision, formRevision: after.formRevision,
+      before: { targetId: before.targetId, pageRevision: before.pageRevision, formRevision: before.formRevision, url: before.url },
+      after: { targetId: after.targetId, pageRevision: after.pageRevision, formRevision: after.formRevision, url: after.url } });
+  } catch (error) {
+    if (actionAttempted) return res.status(409).json({ ...attemptedActionFailure('click', correlation), status:'WEB_COOKIE_POSTCONDITION_UNVERIFIED', cookieConsentAction:'reject_optional', cause:typeof error?.webStatus==='string'?error.webStatus:'WEB_COOKIE_ACTION_UNVERIFIED', mutation_attempted:true, outcome_unknown:true, automatic_retry_allowed:false });
+    sendWebError(res, error, 'WEB_COOKIE_ACTION_REQUIRED', correlation);
+  } finally { await control?.dispose(); }
 }));
 
 app.post('/click', guardedPost(async (req, res) => {
