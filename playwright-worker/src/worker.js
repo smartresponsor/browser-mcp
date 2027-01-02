@@ -1,6 +1,7 @@
 import { summarizeAttachInventory } from './attach-target-policy.js';
 import { findExactAttachedPage, readExactPageTargetId } from './exact-target-lookup.js';
 import { attachSharedBrowser } from './shared-cdp-attach.js';
+import { requireRendererReady, restoreDormantExactTarget, navigateExactPage } from './dormant-exact-target.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 
@@ -25,7 +26,7 @@ async function resolveConsoleService(name) {
   throw new Error(`Console MCP service ${name} unavailable; build Console MCP or set BROWSER_MCP_CONSOLE_ROOT.`);
 }
 
-const { inspectVisibleTarget, selectVisibleTarget, readLocalCdpJson } = await import(await resolveConsoleService('visible-browser-session.js'));
+const { inspectVisibleTarget, selectVisibleTarget, readLocalCdpJson, visibleCdpCommand } = await import(await resolveConsoleService('visible-browser-session.js'));
 import { acquireDelegatedAdmission } from './delegated-admission.js';
 const grantsPolicy = process.env.BROWSER_MCP_GRANTS_WORKER === 'true'
   ? await import(await resolveConsoleService('grants-browser-session.js')) : null;
@@ -824,6 +825,10 @@ async function ensurePage({ exactReattachTargetId } = {}) {
 }
 
 async function connectExternalVisibleChrome(policy, _userDataDir) {
+  if(policy.exactVisibleAttach){
+    const proof=visibleRequest.getStore();
+    await requireRendererReady({proof,targetId:proof?.evidence?.targetId,read:readLocalCdpJson,command:visibleCdpCommand});
+  }
   return attachSharedBrowser({
     endpoint: `http://127.0.0.1:${policy.remoteDebuggingPort}`,
     timeoutMs: policy.externalAttachTimeoutMs,
@@ -1227,6 +1232,7 @@ function sendWebError(res, error, fallbackStatus = 'WEB_OPERATION_FAILED', corre
     ...failureEnvelope({ code: status, message: normalizeError(error), targetId: error?.evidence?.targetId, evidence: error?.evidence }),
     ...(['WEB_RATE_LIMITED', 'WEB_OPERATION_SIZE_LIMIT'].includes(error?.webStatus)
       ? { automatic_retry_allowed: false, mutation_attempted: false } : {}),
+    ...(error?.mutationAttempted===true?{mutation_attempted:true,outcome_unknown:true,automatic_retry_allowed:false}:{}),
     correlation,
     evidence: error?.evidence && typeof error.evidence === 'object' ? error.evidence : undefined,
   });
@@ -2458,9 +2464,9 @@ app.post('/open-fresh', guardedPost(async (req, res) => {
 }));
 
 app.post('/open', guardedPost(async (req, res) => {
+  let restored=false;
   try {
     const policy = getPolicy();
-    const target = await ensurePage();
     const requestedUrl = String(req.body?.url || '').trim();
     const rawTargetUrl = validateTargetUrl(requestedUrl, policy);
     const knownJobHost = isKnownJobHost(rawTargetUrl.hostname.toLowerCase());
@@ -2470,11 +2476,20 @@ app.post('/open', guardedPost(async (req, res) => {
       throw new Error(`Page visit limit reached (${policy.maxPageVisits}). Restart the worker.`);
     }
 
-    await target.goto(targetUrl.toString(), { waitUntil: 'domcontentloaded' });
+    if(policy.exactVisibleAttach && typeof req.body?.targetId==='string'){
+      await assertSessionWindow(policy);
+      const proof=visibleRequest.getStore();
+      restored=await restoreDormantExactTarget({proof,targetId:req.body.targetId,requestedUrl:targetUrl.toString(),
+        read:readLocalCdpJson,command:visibleCdpCommand,navigate:navigateExactPage,inspect:inspectVisibleTarget,
+        validate:url=>validateTargetUrl(url,policy)});
+      if(restored)pageVisitCount+=1;
+    }
+    const target = await ensurePage();
+    if(!restored)await target.goto(targetUrl.toString(), { waitUntil: 'domcontentloaded' });
     await target.bringToFront().catch(() => {});
-    pageVisitCount += 1;
+    if(!restored)pageVisitCount += 1;
     await ensureNotChallenge(target);
-    const response = { ok: true, url: target.url() };
+    const response = { ok: true, url: target.url(), ...(restored?{renderer_restored:true}:{}) };
 
     if (knownJobHost) {
       response.normalizedUrl = targetUrl.toString();
@@ -2483,6 +2498,8 @@ app.post('/open', guardedPost(async (req, res) => {
 
     res.json(response);
   } catch (error) {
+    if(restored)error.mutationAttempted=true;
+    else if(error?.mutationAttempted===true)pageVisitCount+=1;
     sendWebError(res, error, 'WEB_OPEN_FAILED');
   }
 }));

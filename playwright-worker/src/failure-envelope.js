@@ -9,6 +9,8 @@ const GATES = Object.freeze({
   WEB_FOREGROUND_TARGET_MISMATCH: ['foreground_target', true, true, 'Focus the exact authorized target and retry with its target id.'],
   WEB_VISIBLE_SESSION_BUSY: ['worker_ownership', false, true, 'Wait for the owning operation to finish or perform authenticated drain.'],
   WEB_WORKER_DRAINING: ['worker_drain', false, true, 'Wait for drain completion or authenticated resume.'],
+  WEB_TARGET_RESTORE_REQUIRED: ['cdp_renderer', false, false, 'Explicitly open the exact recorded HTTP(S) URL on that target; never relaunch Edge.'],
+  WEB_TARGET_RESTORE_OUTCOME_UNKNOWN: ['cdp_renderer', false, false, 'Reinspect the exact target without replaying the attempted navigation.'],
   WEB_CDP_ATTACH_FAILED: ['cdp_attach', false, false, 'Inspect the attachment stage and preserve the Edge session.'],
   WEB_CDP_ATTACH_TIMEOUT: ['cdp_attach', false, true, 'Recycle only the managed attachment worker; preserve the Edge session.'],
   WEB_POLICY_DENIED: ['policy', false, false, 'Use an allowed host/action or obtain an explicit policy change.'],
