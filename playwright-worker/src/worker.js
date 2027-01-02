@@ -61,7 +61,7 @@ import { isIdracLaunch, observeIdracKvmLaunch, recentKvmDiagnostic, inspectExact
 import { normalizeSubmitControl, bindSubmitControl, assertSubmitControl } from './submit-control.js';
 import { beginActionEvidence, finishActionEvidence, inspectActionEvidence } from './action-evidence.js';
 import { validateExpectedOutcome, submitReviewBinding, observeExpectedOutcome, assertFreshExpectation, expectedTransition } from './expected-outcome.js';
-import { sessionIdentity, requireActionIdentity, observedControlState, verifiedClickTransition, attemptedActionFailure } from './action-identity.js';
+import { sessionIdentity, requireActionIdentity, observedControlState, verifiedClickTransition, attemptedActionFailure, modalStepObservation } from './action-identity.js';
 import { createFillRateLimiter } from './fill-rate-limiter.js';
 import { evaluateLocatorBatches } from './dom-capture-batches.js';
 import { classifyVisibleFailure, failureEnvelope } from './failure-envelope.js';
@@ -2990,6 +2990,15 @@ app.post('/click', guardedPost(async (req, res) => {
     if(classifyFinalActionCandidate(finalControl))throw revisionError('WEB_FINAL_ACTION_REQUIRES_SUBMIT_TOOL','Final submit or destructive controls require the submit tool.');
     before.expectedObservation=finalBefore.expectedObservation;
     before.controlState=finalBefore.controlState;
+    before.modalStep=await handle.evaluate(modalStepObservation);
+    const captureAfter=async()=>{
+      // Action-specific expectations and dialog progress are independent of the
+      // old DOM node. A legitimate modal transition may detach the button.
+      const result=await captureBoundAction(target,{screenshot:false,allowLoginInspection:googleSso},
+        expected||before.modalStep?null:handle,expected);
+      if(before.modalStep)result.modalStep=await target.evaluate(modalStepObservation,{anchor:before.modalStep.anchor});
+      return result;
+    };
     const kvmLaunch=isIdracLaunch({text,selector,nth,title:before.title,url:before.url});
     const kvmObservation=kvmLaunch?await observeIdracKvmLaunch(target,getPageTargetId):null;
     if(kvmLaunch&&!kvmObservation)throw revisionError('WEB_KVM_OBSERVATION_UNAVAILABLE','Exact KVM opener could not be verified.');
@@ -3000,11 +3009,12 @@ app.post('/click', guardedPost(async (req, res) => {
     if(!kvmObservation)await target.bringToFront().catch(() => {});
     await target.waitForLoadState('domcontentloaded', { timeout: 10000 }).catch(() => {});
     await ensureNotChallenge(target, { allowLoginInspection: googleSso });
-    const initialAfter = await captureBoundAction(target, { screenshot: false, allowLoginInspection: googleSso }, handle, expected);
+    const initialAfter = await captureAfter();
     const settled = await settleClickTransition({
       before,
       initialAfter,
-      capture: () => captureBoundAction(target, { screenshot: false, allowLoginInspection: googleSso }, handle, expected),
+      capture: captureAfter,
+      timeoutMs:expected||before.modalStep?5000:1500,
       requireIdentity: true,
       verifyTransition: expected ? (a,b) => expectedTransition(expected,a,b) : verifiedClickTransition
     });
