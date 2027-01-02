@@ -11,6 +11,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
+import { createWebCoreDomainToolDefinitions } from './web-domain-tool-definitions.js';
 
 export const consoleAtomicReads=Object.freeze([
  'read_.system.console.health','read_.web.browser.status','read_.web.browser.inventory',
@@ -22,6 +23,9 @@ const validId=x=>typeof x==='string'&&/^[a-zA-Z0-9._:-]{1,120}$/.test(x);
 const targetId=z.string().regex(/^[A-Fa-f0-9]{32}$/);
 const nodeId=z.string().regex(/^[a-zA-Z0-9._-]{1,80}$/).optional();
 const fixtureAtomic='write.web.node.fixture.action';
+const nativeDefinitions=createWebCoreDomainToolDefinitions();
+const nativeConsoleNames=nativeDefinitions.map(d=>d.consoleName);
+const nativeNodesValid=v=>Array.isArray(v)&&v.length>0&&v.length<=32&&new Set(v).size===v.length&&v.every(x=>typeof x==='string'&&/^[a-zA-Z0-9._-]{1,80}$/.test(x));
 const record=x=>x&&typeof x==='object'&&!Array.isArray(x);
 const tokenPattern=/^[a-f0-9]{64}$/;
 function refusal(code){throw Error(code);}
@@ -50,7 +54,8 @@ export async function loadSite(filename){
  if(parent.uid!==0||!parent.isDirectory()||parent.mode&0o022||st.uid!==0||!st.isFile()||st.nlink!==1||st.mode&0o022||st.size>16384)refusal('BROWSER_SITE_CUSTODY');
  const config=JSON.parse(await readFile(filename,'utf8'));
  const keys=['profile','siteId','hostname','listenPort','ingressCredentialFile','consoleEndpoint','consoleCredentialFile'];
- if(!(exactKeys(config,keys)||(exactKeys(config,[...keys,'fixtureTestNode'])&&validId(config.fixtureTestNode))||(exactKeys(config,[...keys,'fixtureTestNode','loopFixtureCredentialFile'])&&validId(config.fixtureTestNode)&&canonical(config.loopFixtureCredentialFile)))||
+ const {nativeNodes,...baseConfig}=config;
+ if((nativeNodes!==undefined&&(!nativeNodesValid(nativeNodes)||nativeNodes.includes(config.fixtureTestNode)))||!(exactKeys(baseConfig,keys)||(exactKeys(baseConfig,[...keys,'fixtureTestNode'])&&validId(config.fixtureTestNode))||(exactKeys(baseConfig,[...keys,'fixtureTestNode','loopFixtureCredentialFile'])&&validId(config.fixtureTestNode)&&canonical(config.loopFixtureCredentialFile)))||
     config.profile!=='console-consumer' || !validId(config.siteId)||config.hostname!==os.hostname()||
     !Number.isInteger(config.listenPort)||config.listenPort<1024||config.listenPort>65535)refusal('BROWSER_SITE_INVALID');
  validateConsoleEndpoint(config.consoleEndpoint);
@@ -68,6 +73,7 @@ export async function loadSite(filename){
 function decode(result){
  if(result?.isError){
   // Preserve typed denial identity without treating it as a successful capture.
+  if(result.structuredContent?.native_console===true&&result.structuredContent.ok===false)return result.structuredContent;
   const status=result.structuredContent?.status;
   const node=result.structuredContent?.node_id;
   const d=result.structuredContent;
@@ -80,7 +86,7 @@ function decode(result){
  if(t?.length===1&&t[0].text.length<=262144){try{const v=JSON.parse(t[0].text);if(record(v))return v;}catch{}}
  return {ok:false,status:'BROWSER_CONSOLE_RESPONSE_INVALID'};
 }
-export async function connectConsole(endpoint,token,fixtureTest=false){
+export async function connectConsole(endpoint,token,fixtureTest=false,native=false){
  validateConsoleEndpoint(endpoint);if(!tokenPattern.test(token))refusal('BROWSER_CONSOLE_CREDENTIAL_INVALID');
  const c=new Client({name:'browser-mcp-domain-consumer',version:'1'});
  const transport=new StreamableHTTPClientTransport(new URL(endpoint),{requestInit:{headers:{authorization:'Bearer '+token},redirect:'error'}});
@@ -88,13 +94,13 @@ export async function connectConsole(endpoint,token,fixtureTest=false){
   await c.connect(transport,{timeout:10000});
   if(c.getServerVersion()?.name!=='console-browser-consumer')refusal('BROWSER_CONSOLE_IDENTITY_MISMATCH');
   const catalog=(await c.listTools({}, {timeout:10000})).tools;
-  const expected=[...consoleAtomicReads,...(fixtureTest?[fixtureAtomic]:[])];
+  const expected=[...new Set([...consoleAtomicReads,...(fixtureTest?[fixtureAtomic]:[]),...(native?nativeConsoleNames:[])])];
   if(catalog.length!==expected.length||new Set(catalog.map(t=>t.name)).size!==expected.length||
-    catalog.some(t=>!expected.includes(t.name)||(t.name===fixtureAtomic?t.annotations?.readOnlyHint!==false:t.annotations?.readOnlyHint!==true)||/definitions could not be loaded/i.test(t.description||'')))
+    catalog.some(t=>!expected.includes(t.name)||t.annotations?.readOnlyHint!==t.name.startsWith('read_.')||/definitions could not be loaded/i.test(t.description||'')))
     refusal('BROWSER_CONSOLE_CONTRACT_MISMATCH');
   const invoke=async(name,args)=>{
    if(!expected.includes(name))refusal('BROWSER_CONSOLE_ATOMIC_NOT_ADMITTED');
-   return decode(await c.callTool({name,arguments:args},undefined,{timeout:12000}));
+   return decode(await c.callTool({name,arguments:args},undefined,{timeout:native?110000:12000}));
   };
   const health=await invoke('read_.system.console.health',{});
   if(health.ok!==true||!Number.isInteger(health.pid)||health.pid<=0)refusal('BROWSER_CONSOLE_HEALTH_UNVERIFIED');
@@ -107,7 +113,7 @@ export function createDomainServer(site,connector=connectConsole,role='external'
  const mcp=new McpServer({name:role==='loop-fixture'?'browser-mcp-loop-fixture':'browser-mcp',version:'1.0.0'});
  const use=async(fn)=>{
   let c;
-  try{c=await connector(site.consoleEndpoint,site.consoleToken,Boolean(site.fixtureTestNode));return text(await fn(c));}
+  try{c=await connector(site.consoleEndpoint,site.consoleToken,Boolean(site.fixtureTestNode),Boolean(site.nativeNodes?.length));return text(await fn(c));}
   catch{return text({ok:false,status:'BROWSER_CONSOLE_UNAVAILABLE',mutation_attempted:false});}
   finally{await c?.close().catch(()=>{});}
  };
@@ -116,8 +122,8 @@ export function createDomainServer(site,connector=connectConsole,role='external'
   const backend=await c.invoke('read_.web.browser.status',{timeoutMs:2000,...(input.nodeId?{nodeId:input.nodeId}:{})});
   if(input.nodeId&&backend.node_id!==input.nodeId)return {ok:false,status:'BROWSER_NODE_IDENTITY_UNVERIFIED',mutation_authorized:false};
   return {ok:true,status:'BROWSER_DOMAIN_CONSUMER_READY',site_id:site.siteId,hostname:site.hostname,pid:process.pid,
-    console_pid:c.health.pid,console_tool_count:consoleAtomicReads.length+(site.fixtureTestNode?1:0),console_module_dependency:false,fixture_test_authorized:site.fixtureTestNode!==undefined&&input.nodeId===site.fixtureTestNode&&backend.ok===true,
-    mutation_authorized:false,browser_backend:{ok:backend.ok===true,status:typeof backend.status==='string'?backend.status:'UNKNOWN',...(input.nodeId?{node_id:input.nodeId}:{}),...(Number.isInteger(backend.page_target_count)?{page_target_count:backend.page_target_count}:{}),visibility_verified:backend.visibility_verified===true,user_interaction_ready:backend.user_interaction_ready===true}};
+    console_pid:c.health.pid,console_tool_count:new Set([...consoleAtomicReads,...(site.fixtureTestNode?[fixtureAtomic]:[]),...(site.nativeNodes?.length?nativeConsoleNames:[])]).size,console_module_dependency:false,fixture_test_authorized:site.fixtureTestNode!==undefined&&input.nodeId===site.fixtureTestNode&&backend.ok===true,
+    mutation_authorized:role==='external'&&site.nativeNodes?.includes(input.nodeId)===true&&backend.native_console_ready===true&&backend.ok===true,browser_backend:{ok:backend.ok===true,status:typeof backend.status==='string'?backend.status:'UNKNOWN',...(input.nodeId?{node_id:input.nodeId}:{}),...(Number.isInteger(backend.page_target_count)?{page_target_count:backend.page_target_count}:{}),visibility_verified:backend.visibility_verified===true,user_interaction_ready:backend.user_interaction_ready===true}};
  }));
  mcp.registerTool('read_.browser.domain.inspect',{description:'Inspect one exact target with Console-owned revision-bound DOM and semantic form capture; never changes the target.',inputSchema:z.object({targetId,browserSession:z.enum(['isolated','visible']),nodeId}).strict(),annotations:{readOnlyHint:true}},input=>use(async c=>{
   const {targetId,browserSession,nodeId}=input;
@@ -133,11 +139,37 @@ export function createDomainServer(site,connector=connectConsole,role='external'
   if(JSON.stringify(result).length>262144)return {ok:false,status:'BROWSER_CAPTURE_TOO_LARGE',mutation_attempted:false};
   return result;
  }));
+ if(role==='external'&&site.nativeNodes?.length)for(const definition of nativeDefinitions){
+  const name=definition.consoleName,mutating=definition.access==='write';
+  const extensions={
+   nodeId:z.string().regex(/^[a-zA-Z0-9._-]{1,80}$/),browserSession:z.literal('visible').optional(),
+   ...(['read_.web.page.capture','write.web.target.open','write.web.form.proposal.preview'].includes(name)?{targetId}:{}),
+   ...(name==='write.web.page.click'?{cookieConsentAction:z.literal('reject_optional').optional(),approved:z.boolean().optional(),expectedUrl:z.string().optional()}:{}),
+   ...(name==='write.web.browser.bind'?{workflowControl:z.discriminatedUnion('action',[
+    z.object({action:z.literal('reserve'),workflowId:z.string().uuid(),level:z.enum(['browser','target']),ttlMs:z.number().int().min(1).max(30000)}).strict(),
+    z.object({action:z.literal('renew'),workflowId:z.string().uuid(),generation:z.string().uuid(),ttlMs:z.number().int().min(1).max(30000)}).strict(),
+    z.object({action:z.literal('release'),workflowId:z.string().uuid(),generation:z.string().uuid()}).strict()
+   ]).optional()}:{}),
+   ...(['read_.web.page.capture','write.web.form.proposal.preview','write.web.form.fill'].includes(name)?{workflowFence:z.object({workflowId:z.string().uuid(),generation:z.string().uuid()}).strict().optional()}:{}),
+  };
+  mcp.registerTool(definition.canonicalName,{description:definition.description+' Requires an explicitly configured native node. Existing local Console approvals and revision checks apply.',inputSchema:definition.inputSchema.extend(extensions).strict(),annotations:{readOnlyHint:!mutating,idempotentHint:false}},async input=>{
+   const denied=(status,attempted=false)=>text({ok:false,status,node_id:input.nodeId,mutation_attempted:attempted,outcome_unknown:attempted,automatic_retry_allowed:false});
+   if(!site.nativeNodes.includes(input.nodeId))return denied('BROWSER_NATIVE_NODE_DENIED');
+   let c,dispatched=false;
+   try{
+    c=await connector(site.consoleEndpoint,site.consoleToken,Boolean(site.fixtureTestNode),true);
+    dispatched=true;const v=await c.invoke(name,{...input,browserSession:'visible'});
+    if(v.node_id!==input.nodeId||v.native_console!==true||v.automatic_retry_allowed!==false||typeof v.ok!=='boolean')return denied('BROWSER_NATIVE_OUTCOME_UNVERIFIED',mutating);
+    return text(v);
+   }catch{return denied(dispatched?'BROWSER_NATIVE_OUTCOME_UNVERIFIED':'BROWSER_CONSOLE_UNAVAILABLE',dispatched&&mutating);}
+   finally{await c?.close().catch(()=>{});}
+  });
+ }
  if(site.fixtureTestNode)mcp.registerTool('write.browser.domain.fixture.step',{description:'Perform an explicitly confirmed local qualification-fixture step on the configured node only; no external submission.',inputSchema:z.object({nodeId:z.string().regex(/^[a-zA-Z0-9._-]{1,80}$/),targetId,expectedPageRevision:z.string().regex(/^[a-f0-9]{64}$/),expectedFormRevision:z.string().regex(/^[a-f0-9]{64}$/),operationId:z.string().uuid(),step:z.enum(['fill','preview','submit']),confirmTestAction:z.literal(true)}).strict(),annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:false}},async input=>{
   if(input.nodeId!==site.fixtureTestNode)return text({ok:false,status:'BROWSER_FIXTURE_NODE_DENIED',mutation_attempted:false,automatic_retry_allowed:false});
   let c,dispatched=false;
   try{
-   c=await connector(site.consoleEndpoint,site.consoleToken,true);
+   c=await connector(site.consoleEndpoint,site.consoleToken,true,Boolean(site.nativeNodes?.length));
    dispatched=true;
    const r=await c.invoke(fixtureAtomic,input);
    if(r.node_id!==site.fixtureTestNode||r.fixture_test_only!==true||r.external_effect!==false||r.automatic_retry_allowed!==false||
@@ -150,7 +182,7 @@ export function createDomainServer(site,connector=connectConsole,role='external'
  return mcp;
 }
 export function createHttp(site){
- return createServer({requestTimeout:30000,headersTimeout:5000},async(req,res)=>{
+ return createServer({requestTimeout:120000,headersTimeout:5000},async(req,res)=>{
   const send=(s,v)=>{if(!res.headersSent)res.writeHead(s,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(v));};
   const role=req.url==='/mcp'?'external':req.url==='/mcp/loop-fixture'&&site.loopFixtureToken?'loop-fixture':null;
   if(!role)return send(404,{error:'NOT_FOUND'});
@@ -168,6 +200,6 @@ if(process.argv[1] && path.resolve(process.argv[1])===new URL(import.meta.url).p
   const site=await loadSite(process.argv[2]);const server=createHttp(site);
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(site.listenPort,'127.0.0.1',resolve);});
   for(const sig of ['SIGTERM','SIGINT'])process.once(sig,()=>server.close(()=>process.exit(0)));
-  console.log(JSON.stringify({status:'BROWSER_CONSUMER_LISTENING',site_id:site.siteId,port:site.listenPort,mutation_authorized:false}));
+  console.log(JSON.stringify({status:'BROWSER_CONSUMER_LISTENING',site_id:site.siteId,port:site.listenPort,mutation_authorized:Boolean(site.nativeNodes?.length)}));
  }catch{console.error('BROWSER_CONSUMER_START_DENIED');process.exitCode=1;}
 }
