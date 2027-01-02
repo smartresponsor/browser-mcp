@@ -64,6 +64,7 @@ import { beginActionEvidence, finishActionEvidence, inspectActionEvidence } from
 import { validateExpectedOutcome, submitReviewBinding, observeExpectedOutcome, assertFreshExpectation, expectedTransition } from './expected-outcome.js';
 import { sessionIdentity, requireActionIdentity, observedControlState, verifiedClickTransition, attemptedActionFailure, modalStepObservation } from './action-identity.js';
 import { createFillRateLimiter } from './fill-rate-limiter.js';
+import { inspectAssociatedRadio, chooseAssociatedRadio } from './associated-radio.js';
 import { evaluateLocatorBatches } from './dom-capture-batches.js';
 import { classifyVisibleFailure, failureEnvelope } from './failure-envelope.js';
 import { classifyFinalActionCandidate } from './final-action-classifier.js';
@@ -1098,6 +1099,32 @@ async function snapshotFieldsInFrame(frame, framePath, frameUrl, frameName) {
     }, offset + localIndex))),
     { batchSize: 16, staleCode: 'WEB_DOM_CAPTURE_STALE_FIELDS' });
 
+  // Inspect only visually styled native radios. Keep hidden non-radio
+  // controls blocked, and bind both visible label and exact option identity
+  // into the captured revision before an ordinary approved fill.
+  for (let offset = 0; offset < rawFields.length; offset += 16) {
+    await Promise.all(rawFields.slice(offset, offset + 16).map(async field => {
+      if (field.semanticType !== 'radio' || field.visible || !field.enabled || field.readOnly) return;
+      const evidence = await locator.nth(field.index).evaluate(inspectAssociatedRadio);
+      if (!evidence || evidence.anchorId !== field.id || evidence.groupName !== field.name) return;
+      const own = evidence.options.find(x => x.id === field.id);
+      if (!own) return;
+      field.radioActivation = evidence;
+      field.nativeInputVisible = false;
+      field.interactionSurface = 'associated-label';
+      field.visible = true; // the user-visible control is its exact HTML label
+      field.safeEditable = true;
+      field.blockedReason = '';
+      field.labelText = own.label;
+      field.checked = own.checked;
+      field.value = own.checked;
+      field.options = evidence.options.map(x => ({value:x.value,label:x.label,selected:x.checked,disabled:false}));
+      field.radioGroup = {name:field.name,size:evidence.options.length,
+        selectedValue:evidence.options.find(x=>x.checked)?.value ?? null,
+        selectedLabel:evidence.options.find(x=>x.checked)?.label ?? null};
+    }));
+  }
+
   const occurrenceByFingerprint = new Map();
   return rawFields.map(field => {
     const fingerprint = hashStableJson({
@@ -1485,6 +1512,7 @@ async function writeField(target, locator, value, field = {}) {
   }
 
   if (semanticType === 'radio') {
+    if (field.radioActivation) return chooseAssociatedRadio(locator, value, field.radioActivation);
     if (typeof value === 'string' && value.trim()) {
       const desired = value.trim();
       const options = Array.isArray(field.options) ? field.options : [];
